@@ -109,6 +109,7 @@ export async function initDatabase(userDataPath: string): Promise<void> {
       thumbnail_path TEXT,
       sprite_path TEXT,
       markers_json TEXT,
+      lyrics_json TEXT,
       rating INTEGER NOT NULL DEFAULT 0,
       is_favorite INTEGER NOT NULL DEFAULT 0,
       is_deleted INTEGER NOT NULL DEFAULT 0,
@@ -164,6 +165,7 @@ export async function initDatabase(userDataPath: string): Promise<void> {
   safeAddColumn('assets', 'thumbnail_path TEXT');
   safeAddColumn('assets', 'sprite_path TEXT');
   safeAddColumn('assets', 'markers_json TEXT');
+  safeAddColumn('assets', 'lyrics_json TEXT');
   safeAddColumn('assets', 'is_deleted INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('assets', 'is_broken INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('assets', 'last_viewed_at INTEGER NOT NULL DEFAULT 0');
@@ -990,6 +992,8 @@ export function updateAssetMeta(
     waveform_json?: string;
     colors_json?: string;
     markers_json?: string;
+    lyrics_json?: string | null;
+    thumbnail_path?: string | null;
     duration?: number;
     bitrate?: number;
     sample_rate?: number;

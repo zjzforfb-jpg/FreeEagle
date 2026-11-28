@@ -1,14 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Captions,
+  ChevronUp,
   Flag,
   Flame,
   Headphones,
+  Music,
   Pause,
   Play,
   RefreshCw,
   Repeat,
   SkipBack,
   SkipForward,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -51,6 +55,7 @@ interface WaveformPlayerProps {
   onSpeedChange: (speed: number) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onRefreshAudioDevices: () => void;
+  onOpenImmersive?: () => void;
   onWaveformComputed: (assetId: number, peaksJson: string, duration: number) => void;
   onUpdateMarkers: (assetId: number, markers: AssetMarker[]) => void;
 }
@@ -84,6 +89,7 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   onSpeedChange,
   onUpdateSettings,
   onRefreshAudioDevices,
+  onOpenImmersive,
   onWaveformComputed,
   onUpdateMarkers,
 }) => {
@@ -158,7 +164,7 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     }
 
     setHtmlDuration(asset.duration || 0);
-    setHtmlCurrentTime(0);
+    setHtmlCurrentTime(activeBackend === 'html5' && audioRef.current ? audioRef.current.currentTime || 0 : 0);
 
     if (asset.waveform_json) {
       try {
@@ -198,6 +204,19 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
       controller.abort();
     };
   }, [asset?.id]);
+
+  // Sync peaks immediately if waveform_json is populated later (e.g. from ImmersivePlayer)
+  useEffect(() => {
+    if (!asset?.waveform_json) return;
+    try {
+      const parsed = JSON.parse(asset.waveform_json);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        setPeaks(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }, [asset?.id, asset?.waveform_json]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -568,37 +587,61 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
       )}
 
       <div className="h-[62px] flex items-center gap-3 min-w-0">
-        {/* Track info + Spec pill */}
-        <div className="w-44 lg:w-56 shrink-0 min-w-0">
+        {/* Track / Video info + Clickable Immersive Player trigger */}
+        <div className="w-48 lg:w-64 shrink-0 min-w-0">
           {asset ? (
-            <>
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[13px] font-medium truncate" title={asset.name}>
-                  {asset.name}
-                </span>
-                {isHiResAudio(asset) && (
-                  <span className="shrink-0 text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 font-bold">
-                    Hi-Res
-                  </span>
+            <button
+              onClick={() => onOpenImmersive?.()}
+              title="点击展开全屏沉浸播放界面（音乐歌词 / 电影字幕，快捷键 L）"
+              className="group w-full flex items-center gap-2.5 text-left rounded-lg p-1 -m-1 hover:bg-white/[0.06] transition-colors min-w-0"
+            >
+              <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-white/[0.08] border border-white/10 shrink-0 flex items-center justify-center">
+                {asset.thumbnail_path ? (
+                  <img src={window.eagle.mediaUrl(asset.thumbnail_path)} alt="" className="w-full h-full object-cover" />
+                ) : asset.media_type === 'video' ? (
+                  <Video className="w-4 h-4 text-purple-400" />
+                ) : (
+                  <Music className="w-4 h-4 text-blue-400" />
                 )}
+                <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                  <ChevronUp className="w-4 h-4 text-white" />
+                </div>
               </div>
-              <div className="text-[10px] opacity-60 truncate flex items-center gap-1.5" title={signalTooltip}>
-                <span className="truncate">{specShort || asset.folder_name}</span>
-                <span
-                  className={`shrink-0 px-1 rounded text-[9px] font-medium ${
-                    activeBackend === 'mpv'
-                      ? settings.audioExclusive
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'bg-emerald-500/15 text-emerald-300'
-                      : 'bg-white/10 text-zinc-300'
-                  }`}
-                >
-                  {activeBackend === 'mpv' ? (settings.audioExclusive ? 'MPV独占' : 'MPV') : 'WEB'}
-                </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[13px] font-medium truncate group-hover:text-blue-400 transition-colors" title={asset.name}>
+                    {asset.name}
+                  </span>
+                  {isHiResAudio(asset) && (
+                    <span className="shrink-0 text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 font-bold">
+                      Hi-Res
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] opacity-60 truncate flex items-center gap-1.5" title={signalTooltip}>
+                  <span className="truncate">
+                    {asset.media_type === 'video'
+                      ? `${asset.width > 0 ? `${asset.width}×${asset.height} · ` : ''}点击看电影/字幕`
+                      : specShort || asset.folder_name}
+                  </span>
+                  {asset.media_type !== 'video' && (
+                    <span
+                      className={`shrink-0 px-1 rounded text-[9px] font-medium ${
+                        activeBackend === 'mpv'
+                          ? settings.audioExclusive
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-white/10 text-zinc-300'
+                      }`}
+                    >
+                      {activeBackend === 'mpv' ? (settings.audioExclusive ? 'MPV独占' : 'MPV') : 'WEB'}
+                    </span>
+                  )}
+                </div>
               </div>
-            </>
+            </button>
           ) : (
-            <div className="text-[11px] opacity-50">↑↓切歌 · Space播/停 · ⌘J跳转 · T打标</div>
+            <div className="text-[11px] opacity-50">↑↓切歌 · Space播/停 · L词/影 · T打标</div>
           )}
         </div>
 
@@ -678,6 +721,16 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
           >
             <Flame className="w-3.5 h-3.5" />
             高潮起播
+          </button>
+
+          <button
+            onClick={() => onOpenImmersive?.()}
+            disabled={!asset || (asset.media_type !== 'music' && asset.media_type !== 'sfx' && asset.media_type !== 'video')}
+            title="打开全屏歌词 / 电影字幕沉浸模式 (L)"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] border border-white/10 hover:bg-white/10 disabled:opacity-30"
+          >
+            <Captions className="w-3.5 h-3.5 text-blue-400" />
+            <span className="hidden xl:inline">{asset?.media_type === 'video' ? '影院' : '歌词'}</span>
           </button>
 
           <button

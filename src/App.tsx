@@ -5,6 +5,7 @@ import { FilterBar } from './components/FilterBar';
 import { AssetList } from './components/AssetList';
 import { Inspector } from './components/Inspector';
 import { WaveformPlayer } from './components/WaveformPlayer';
+import { ImmersivePlayer } from './components/ImmersivePlayer';
 import { LightboxModal } from './components/LightboxModal';
 import { AiTagModal } from './components/AiTagModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -70,6 +71,11 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   videoEngine: 'auto',
   videoQualityPreset: 'high',
   videoHdrToneMapping: true,
+  closeToTray: true,
+  minimizeToTray: true,
+  menuBarLyrics: true,
+  menuBarLyricsBilingual: false,
+  menuBarLyricsMaxChars: 24,
 };
 
 export const App: React.FC = () => {
@@ -135,13 +141,26 @@ export const App: React.FC = () => {
     editing: null,
   });
   const [lightboxAssetId, setLightboxAssetId] = useState<number | null>(null);
+  const [immersiveOpen, setImmersiveOpen] = useState(false);
+  const [revealAssetTick, setRevealAssetTick] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ asset: Asset; x: number; y: number } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const hasTopModalOpen =
+    settingsOpen ||
+    quickJumpOpen ||
+    quickTagOpen ||
+    tagManagerOpen ||
+    duplicatesOpen ||
+    aiModalOpen ||
+    smartFolderModal.open ||
+    lightboxAssetId !== null;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const probedIdsRef = useRef<Set<number>>(new Set());
   const mpvEndedGuardRef = useRef<number | null>(null);
+  const lastTrayTimeSentRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -645,6 +664,39 @@ export const App: React.FC = () => {
     (delta: number, autoPlay = true) => {
       if (assets.length === 0) return;
       const curIdx = assets.findIndex((a) => a.id === (lightboxAssetId ?? playingAssetId ?? lastSelectedId));
+      if (immersiveOpen && !lightboxAssetId) {
+        const isVideoMode = playingAsset?.media_type === 'video';
+        const matchAsset = (a: Asset) =>
+          isVideoMode ? a.media_type === 'video' : a.media_type === 'music' || a.media_type === 'sfx';
+        let next: Asset | null = null;
+        for (let step = 1; step <= assets.length; step++) {
+          const idx =
+            curIdx < 0
+              ? delta >= 0
+                ? step - 1
+                : assets.length - step
+              : (curIdx + delta * step + assets.length * 2) % assets.length;
+          const cand = assets[idx];
+          if (cand && matchAsset(cand)) {
+            next = cand;
+            break;
+          }
+        }
+        if (!next || next.id === playingAsset?.id) {
+          showToast(isVideoMode ? '当前列表只有这一个视频' : '当前列表只有这一首歌曲');
+          return;
+        }
+        if (isVideoMode) {
+          setPlayingAssetId(next.id);
+          setPlayingAssetObj(next);
+          setSelectedIds(new Set([next.id]));
+          setLastSelectedId(next.id);
+          markViewed(next.id);
+        } else {
+          playAsset(next);
+        }
+        return;
+      }
       const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + assets.length) % assets.length;
       const next = assets[nextIdx];
       if (lightboxAssetId) {
@@ -659,7 +711,18 @@ export const App: React.FC = () => {
         setLastSelectedId(next.id);
       }
     },
-    [assets, lightboxAssetId, playingAssetId, lastSelectedId, playAsset, markViewed]
+    [
+      assets,
+      lightboxAssetId,
+      playingAssetId,
+      lastSelectedId,
+      immersiveOpen,
+      playingAsset?.id,
+      playingAsset?.media_type,
+      playAsset,
+      markViewed,
+      showToast,
+    ]
   );
 
   // Listen to mpv headless audio engine events
@@ -681,6 +744,73 @@ export const App: React.FC = () => {
     });
   }, [activeAudioBackend, playingAssetId, audioLoop, settings.onTrackEnded, stepTrack]);
 
+  // Sync playback & UI state to macOS Menu Bar Tray & Dock menu
+  useEffect(() => {
+    window.eagle.syncTrayPlayback({
+      assetId: playingAsset?.id ?? null,
+      mediaType: playingAsset?.media_type ?? '',
+      title: playingAsset?.name || '',
+      subtitle: playingAsset?.folder_name || '',
+      isPlaying,
+      hasTrack: Boolean(playingAsset),
+      immersiveOpen,
+      muted: audioMuted,
+      loop: audioLoop,
+    });
+  }, [playingAsset?.id, playingAsset?.media_type, playingAsset?.name, playingAsset?.folder_name, isPlaying, immersiveOpen, audioMuted, audioLoop]);
+
+  // Listen for setting updates initiated from Tray/Dock menu
+  useEffect(() => {
+    return window.eagle.onSettingsUpdated((s) => {
+      setSettings((prev) => ({ ...prev, ...s }));
+    });
+  }, []);
+
+  // Listen to macOS Menu Bar Tray & Dock right-click commands
+  useEffect(() => {
+    return window.eagle.onTrayCommand((cmd) => {
+      if (cmd === 'toggle-play') {
+        handleTogglePlay();
+      } else if (cmd === 'next') {
+        stepTrack(1, true);
+      } else if (cmd === 'prev') {
+        stepTrack(-1, true);
+      } else if (cmd === 'toggle-immersive') {
+        if (!playingAsset) return;
+        if (playingAssetId !== playingAsset.id) {
+          setPlayingAssetId(playingAsset.id);
+          setPlayingAssetObj(playingAsset);
+        }
+        if (!immersiveOpen && playingAsset.media_type === 'video') {
+          pauseAudio();
+          setLightboxAssetId(null);
+          window.eagle.mpvVideoClose().catch(() => {});
+        }
+        setImmersiveOpen((v) => !v);
+      } else if (cmd === 'toggle-mute') {
+        setAudioMuted((prev) => {
+          const next = !prev;
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetMuted(next).catch(() => {});
+          }
+          return next;
+        });
+      } else if (cmd === 'toggle-loop') {
+        setAudioLoop((prev) => {
+          const next = !prev;
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetLoop(next).catch(() => {});
+          }
+          return next;
+        });
+      } else if (cmd === 'open-settings') {
+        setSettingsOpen(true);
+      } else if (cmd === 'quick-jump') {
+        setQuickJumpOpen(true);
+      }
+    });
+  }, [handleTogglePlay, stepTrack, playingAsset, playingAssetId, immersiveOpen, activeAudioBackend, pauseAudio]);
+
   const handleUpdateNotes = useCallback(async (assetId: number, notes: string) => {
     await window.eagle.updateAsset(assetId, { notes });
     setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, notes } : a)));
@@ -690,6 +820,7 @@ export const App: React.FC = () => {
   const handleRateAsset = useCallback(async (asset: Asset, rating: number) => {
     await window.eagle.updateAsset(asset.id, { rating });
     setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, rating } : a)));
+    setPlayingAssetObj((prev) => (prev && prev.id === asset.id ? { ...prev, rating } : prev));
   }, []);
 
   const handleToggleFavorite = useCallback(
@@ -697,6 +828,7 @@ export const App: React.FC = () => {
       const next = asset.is_favorite ? 0 : 1;
       await window.eagle.updateAsset(asset.id, { is_favorite: next });
       setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, is_favorite: next } : a)));
+      setPlayingAssetObj((prev) => (prev && prev.id === asset.id ? { ...prev, is_favorite: next } : prev));
       loadSidebarData();
     },
     [loadSidebarData]
@@ -801,17 +933,65 @@ export const App: React.FC = () => {
         setQuickJumpOpen((v) => !v);
         return;
       }
+      if (e.key === 'Escape') {
+        if (settingsOpen) {
+          e.preventDefault();
+          setSettingsOpen(false);
+          return;
+        }
+        if (quickJumpOpen) {
+          e.preventDefault();
+          setQuickJumpOpen(false);
+          return;
+        }
+        if (quickTagOpen) {
+          e.preventDefault();
+          setQuickTagOpen(false);
+          return;
+        }
+        if (tagManagerOpen) {
+          e.preventDefault();
+          setTagManagerOpen(false);
+          return;
+        }
+        if (duplicatesOpen) {
+          e.preventDefault();
+          setDuplicatesOpen(false);
+          return;
+        }
+        if (aiModalOpen) {
+          e.preventDefault();
+          setAiModalOpen(false);
+          return;
+        }
+        if (smartFolderModal.open) {
+          e.preventDefault();
+          setSmartFolderModal({ open: false, editing: null });
+          return;
+        }
+      }
       if (
         isInput ||
-        lightboxAssetId !== null ||
-        quickJumpOpen ||
-        quickTagOpen ||
-        tagManagerOpen ||
-        duplicatesOpen ||
-        aiModalOpen ||
-        settingsOpen ||
-        smartFolderModal.open
+        hasTopModalOpen
       ) {
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'l' && playingAsset && (playingAsset.media_type === 'music' || playingAsset.media_type === 'sfx' || playingAsset.media_type === 'video')) {
+        e.preventDefault();
+        if (!immersiveOpen) {
+          if (playingAssetId !== playingAsset.id) {
+            setPlayingAssetId(playingAsset.id);
+            setPlayingAssetObj(playingAsset);
+          }
+          if (playingAsset.media_type === 'video') {
+            pauseAudio();
+          }
+        }
+        setImmersiveOpen((v) => !v);
+        return;
+      }
+      if (immersiveOpen && playingAsset?.media_type === 'video' && (e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         return;
       }
 
@@ -895,6 +1075,11 @@ export const App: React.FC = () => {
     settings.seekStepSeconds,
     activeAudioBackend,
     mpvState,
+    immersiveOpen,
+    hasTopModalOpen,
+    playingAsset,
+    playingAssetId,
+    pauseAudio,
     smartFolderModal.open,
     lightboxAssetId,
     handleTogglePlay,
@@ -942,6 +1127,18 @@ export const App: React.FC = () => {
       <audio
         ref={audioRef}
         preload="metadata"
+        onTimeUpdate={(e) => {
+          if (activeAudioBackend !== 'html5' || !playingAssetId) return;
+          const now = Date.now();
+          if (now - lastTrayTimeSentRef.current < 180) return;
+          lastTrayTimeSentRef.current = now;
+          window.eagle.syncTrayTime(playingAssetId, e.currentTarget.currentTime || 0);
+        }}
+        onSeeked={(e) => {
+          if (activeAudioBackend !== 'html5' || !playingAssetId) return;
+          lastTrayTimeSentRef.current = Date.now();
+          window.eagle.syncTrayTime(playingAssetId, e.currentTarget.currentTime || 0);
+        }}
         onError={() => {
           setIsPlaying(false);
           if (playingAsset) {
@@ -1040,6 +1237,7 @@ export const App: React.FC = () => {
             onToggleSidebar={() => setShowSidebar((v) => !v)}
             showInspector={showInspector}
             onToggleInspector={() => setShowInspector((v) => !v)}
+            onMinimizeToTray={() => window.eagle.minimizeToTray()}
           />
 
           {showFilterBar && (
@@ -1084,6 +1282,7 @@ export const App: React.FC = () => {
             assets={assets}
             selectedIds={selectedIds}
             focusAssetId={lastSelectedId}
+            revealTrigger={revealAssetTick}
             playingAssetId={playingAssetId}
             isPlaying={isPlaying}
             viewMode={viewMode}
@@ -1218,6 +1417,19 @@ export const App: React.FC = () => {
         }}
         onUpdateSettings={handleUpdateSettings}
         onRefreshAudioDevices={refreshAudioDevices}
+        onOpenImmersive={() => {
+          if (!playingAsset) return;
+          if (playingAssetId !== playingAsset.id) {
+            setPlayingAssetId(playingAsset.id);
+            setPlayingAssetObj(playingAsset);
+          }
+          if (playingAsset.media_type === 'video') {
+            pauseAudio();
+            setLightboxAssetId(null);
+            window.eagle.mpvVideoClose().catch(() => {});
+          }
+          setImmersiveOpen((v) => !v);
+        }}
         onWaveformComputed={async (assetId, peaksJson, duration) => {
           await window.eagle.updateAsset(assetId, {
             waveform_json: peaksJson,
@@ -1416,6 +1628,101 @@ export const App: React.FC = () => {
         onClose={() => setLightboxAssetId(null)}
         onPrev={() => stepTrack(-1, true)}
         onNext={() => stepTrack(1, true)}
+        onToast={showToast}
+      />
+
+      <ImmersivePlayer
+        open={immersiveOpen}
+        suspended={hasTopModalOpen}
+        asset={playingAsset}
+        isPlaying={isPlaying}
+        audioRef={audioRef}
+        activeBackend={activeAudioBackend}
+        mpvState={mpvState}
+        mpvAvailable={mpvStatus.available}
+        mpvAudioDevices={mpvAudioDevices}
+        settings={settings}
+        volume={audioVolume}
+        muted={audioMuted}
+        loop={audioLoop}
+        speed={audioSpeed}
+        chorusPreview={chorusPreview}
+        onClose={() => {
+          setImmersiveOpen(false);
+          if (playingAssetId) {
+            setSelectedIds(new Set([playingAssetId]));
+            setLastSelectedId(playingAssetId);
+            setRevealAssetTick((t) => t + 1);
+          }
+        }}
+        onTogglePlay={handleTogglePlay}
+        onNext={() => stepTrack(1, true)}
+        onPrev={() => stepTrack(-1, true)}
+        onSeekAudio={(sec) => {
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSeek(sec).catch(() => {});
+          } else if (audioRef.current) {
+            audioRef.current.currentTime = sec;
+          }
+        }}
+        onVolumeChange={(vol) => {
+          setAudioVolume(vol);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetVolume(vol).catch(() => {});
+          }
+        }}
+        onMutedChange={(m) => {
+          setAudioMuted(m);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetMuted(m).catch(() => {});
+          }
+        }}
+        onLoopChange={(l) => {
+          setAudioLoop(l);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetLoop(l).catch(() => {});
+          }
+        }}
+        onSpeedChange={(sp) => {
+          setAudioSpeed(sp);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetSpeed(sp).catch(() => {});
+          }
+        }}
+        onToggleChorusPreview={() => setChorusPreview((v) => !v)}
+        onUpdateSettings={handleUpdateSettings}
+        onRate={handleRateAsset}
+        onToggleFavorite={handleToggleFavorite}
+        onUpdateMarkers={async (assetId, markers: AssetMarker[]) => {
+          const markers_json = JSON.stringify(markers);
+          await window.eagle.updateAsset(assetId, { markers_json });
+          setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, markers_json } : a)));
+          setPlayingAssetObj((prev) => (prev && prev.id === assetId ? { ...prev, markers_json } : prev));
+        }}
+        onWaveformComputed={async (assetId, peaksJson, duration) => {
+          await window.eagle.updateAsset(assetId, {
+            waveform_json: peaksJson,
+            ...(duration > 0 ? { duration } : {}),
+          });
+          setAssets((prev) =>
+            prev.map((a) =>
+              a.id === assetId
+                ? { ...a, waveform_json: peaksJson, duration: duration > 0 ? duration : a.duration }
+                : a
+            )
+          );
+          setPlayingAssetObj((prev) =>
+            prev && prev.id === assetId
+              ? { ...prev, waveform_json: peaksJson, duration: duration > 0 ? duration : prev.duration }
+              : prev
+          );
+        }}
+        onCoverFound={(assetId, coverPath) => {
+          setAssets((prev) => prev.map((a) => (a.id === assetId && !a.thumbnail_path ? { ...a, thumbnail_path: coverPath } : a)));
+          setPlayingAssetObj((prev) => (prev && prev.id === assetId && !prev.thumbnail_path ? { ...prev, thumbnail_path: coverPath } : prev));
+        }}
+        onOpenMpvCinema={openMpvCinema}
+        onMinimizeToTray={() => window.eagle.minimizeToTray()}
         onToast={showToast}
       />
 

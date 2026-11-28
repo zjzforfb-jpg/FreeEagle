@@ -3,18 +3,22 @@ import type {
   AppSettings,
   AppStats,
   Asset,
+  AssetLyricsData,
   AssetQuery,
   AudioOutputDevice,
   BrokenAssetInfo,
   DuplicateGroup,
   Folder,
   Library,
+  LyricCandidate,
+  LyricLine,
   MediaType,
   MpvAudioState,
   ScanProgress,
   SmartFolder,
   SmartFolderRules,
   StorageInfo,
+  SubtitleTrackInfo,
   Tag,
 } from './types';
 
@@ -125,7 +129,43 @@ export interface EagleAPI {
   mpvAudioStop: () => Promise<void>;
   mpvVideoOpen: (filePath: string, title: string, opts?: Record<string, unknown>) => Promise<void>;
   mpvVideoClose: () => Promise<void>;
+  getLyrics: (assetId: number, forceRefresh?: boolean) => Promise<AssetLyricsData | null>;
+  searchLyricCandidates: (query: string, duration?: number) => Promise<LyricCandidate[]>;
+  saveLyrics: (assetId: number, data: AssetLyricsData) => Promise<void>;
+  exportLyricsLrc: (assetId: number) => Promise<{ saved: boolean; path?: string }>;
+  importLyricsDialog: (assetId: number) => Promise<AssetLyricsData | null>;
+  listVideoSubtitles: (videoPath: string) => Promise<SubtitleTrackInfo[]>;
+  loadVideoSubtitle: (videoPath: string, track: SubtitleTrackInfo) => Promise<LyricLine[]>;
+  importSubtitleDialog: () => Promise<{ label: string; cues: LyricLine[] } | null>;
+  loadSubtitlePath: (filePath: string) => Promise<{ label: string; cues: LyricLine[] } | null>;
   onMpvAudioState: (cb: (state: MpvAudioState) => void) => () => void;
+  minimizeToTray: () => Promise<void>;
+  syncTrayPlayback: (info: {
+    assetId?: number | null;
+    mediaType?: MediaType | '';
+    title: string;
+    subtitle?: string;
+    isPlaying: boolean;
+    hasTrack: boolean;
+    immersiveOpen: boolean;
+    muted: boolean;
+    loop: boolean;
+  }) => void;
+  syncTrayTime: (assetId: number, currentTime: number) => void;
+  onSettingsUpdated: (cb: (settings: AppSettings) => void) => () => void;
+  onTrayCommand: (
+    cb: (
+      cmd:
+        | 'toggle-play'
+        | 'next'
+        | 'prev'
+        | 'toggle-immersive'
+        | 'toggle-mute'
+        | 'toggle-loop'
+        | 'open-settings'
+        | 'quick-jump'
+    ) => void
+  ) => () => void;
   showInFinder: (filePath: string) => Promise<void>;
   openExternalPath: (filePath: string) => Promise<void>;
   copyFileToClipboard: (filePath: string) => Promise<boolean>;

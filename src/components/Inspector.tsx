@@ -441,7 +441,7 @@ export const Inspector: React.FC<InspectorProps> = ({
             </span>
           </div>
         )}
-        {asset.bit_depth > 0 && (
+        {asset.bit_depth > 0 && isLosslessAudio(asset) && (
           <div className="flex justify-between">
             <span className="opacity-55">位深</span>
             <span className={`tabular-nums ${asset.bit_depth >= 24 ? 'text-amber-300 font-medium' : ''}`}>

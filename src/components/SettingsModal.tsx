@@ -102,6 +102,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
@@ -137,7 +150,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-5" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-center justify-center p-5" onClick={onClose}>
       <div
         className="w-full max-w-4xl h-[78vh] rounded-2xl border border-white/15 shadow-2xl flex overflow-hidden"
         style={{ backgroundColor: 'var(--bg-panel)' }}
@@ -172,7 +185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="px-2.5 py-2 text-[10px] opacity-45">
-            FreeEagle v1.2.0
+            FreeEagle v1.3.0
             <br />
             ⌘, 打开设置
           </div>
@@ -263,6 +276,78 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="w-4 h-4 accent-blue-500"
                     />
                   </label>
+                </section>
+
+                <section className="space-y-3 pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="font-semibold text-[13px]">状态栏与后台驻留</div>
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>点击关闭按钮 (⌘W / 红色关闭键) 时隐藏到顶部状态栏</div>
+                      <div className="text-[11px] opacity-55">隐藏后后台继续播歌，可在状态栏/程序坞右键控制或选择退出</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.closeToTray ?? true}
+                      onChange={(e) => onUpdateSettings({ closeToTray: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>点击最小化按钮时收起到顶部状态栏</div>
+                      <div className="text-[11px] opacity-55">替代最小化进程序坞，直接由顶部状态栏图标一键呼出</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.minimizeToTray ?? true}
+                      onChange={(e) => onUpdateSettings({ minimizeToTray: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>在 macOS 顶部状态栏显示实时歌词</div>
+                      <div className="text-[11px] opacity-55">随音乐实时滚动显示当前歌词（纯音乐/无歌词时显示曲名）</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.menuBarLyrics ?? true}
+                      onChange={(e) => onUpdateSettings({ menuBarLyrics: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+                  {(settings.menuBarLyrics ?? true) && (
+                    <div className="pl-3 border-l-2 border-blue-500/30 space-y-2.5 ml-1">
+                      <label className="flex items-center justify-between cursor-pointer py-0.5">
+                        <div>
+                          <div>状态栏歌词附带双语译文</div>
+                          <div className="text-[11px] opacity-55">外语歌曲在状态栏同时展示翻译内容</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={settings.menuBarLyricsBilingual ?? false}
+                          onChange={(e) => onUpdateSettings({ menuBarLyricsBilingual: e.target.checked })}
+                          className="w-4 h-4 accent-blue-500"
+                        />
+                      </label>
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div>状态栏歌词显示宽度</div>
+                          <div className="text-[11px] opacity-55">刘海屏 MacBook 建议选紧凑或标准长度避免被遮挡</div>
+                        </div>
+                        <select
+                          value={settings.menuBarLyricsMaxChars ?? 24}
+                          onChange={(e) => onUpdateSettings({ menuBarLyricsMaxChars: Number(e.target.value) })}
+                          className="rounded-lg px-2.5 py-1 border border-white/10"
+                          style={{ backgroundColor: 'var(--bg-input)' }}
+                        >
+                          <option value={16}>紧凑（16 字，防刘海遮挡）</option>
+                          <option value={24}>标准（24 字，推荐）</option>
+                          <option value={34}>宽屏（34 字，外接显示器）</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between pt-2">
                     <div>

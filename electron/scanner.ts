@@ -253,8 +253,26 @@ const EMPTY_META: ProbedMediaMeta = {
   hdr_type: '',
 };
 
+const LOSSY_AUDIO_CODECS = new Set([
+  'mp3',
+  'mp2',
+  'aac',
+  'vorbis',
+  'opus',
+  'wmav1',
+  'wmav2',
+  'wmapro',
+  'ac3',
+  'eac3',
+  'dts',
+  'amr_nb',
+  'amr_wb',
+]);
+
 function parseBitDepth(audioStream?: Record<string, unknown>): number {
   if (!audioStream) return 0;
+  const codec = String(audioStream.codec_name || '').toLowerCase();
+  if (LOSSY_AUDIO_CODECS.has(codec)) return 0;
   const raw = parseInt(String(audioStream.bits_per_raw_sample || audioStream.bits_per_sample || '0'), 10);
   if (raw > 0) return raw;
   const fmt = String(audioStream.sample_fmt || '').toLowerCase();
@@ -262,7 +280,6 @@ function parseBitDepth(audioStream?: Record<string, unknown>): number {
   if (fmt.startsWith('s24')) return 24;
   if (fmt.startsWith('s32') || fmt.startsWith('flt')) return 32;
   if (fmt.startsWith('dbl')) return 64;
-  const codec = String(audioStream.codec_name || '').toLowerCase();
   if (codec.startsWith('dsd_')) return 1;
   if (codec.includes('s24')) return 24;
   if (codec.includes('s16')) return 16;

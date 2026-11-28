@@ -7,6 +7,7 @@ import {
   Filter,
   LayoutGrid,
   List,
+  Minimize2,
   PanelLeft,
   PanelRight,
   Search,
@@ -41,6 +42,7 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   showInspector: boolean;
   onToggleInspector: () => void;
+  onMinimizeToTray?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -69,6 +71,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSidebar,
   showInspector,
   onToggleInspector,
+  onMinimizeToTray,
 }) => {
   return (
     <header
@@ -251,6 +254,16 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <PanelRight className="w-4 h-4" />
         </button>
+
+        {onMinimizeToTray && (
+          <button
+            onClick={onMinimizeToTray}
+            title="收起到顶部状态栏（后台继续播放）"
+            className="p-1 rounded-md hover:bg-white/10 opacity-65 hover:opacity-100 shrink-0"
+          >
+            <Minimize2 className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
     </header>
   );

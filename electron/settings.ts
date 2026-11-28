@@ -21,6 +21,11 @@ export interface AppSettings {
   videoEngine: 'auto' | 'mpv' | 'html5';
   videoQualityPreset: 'high' | 'balanced' | 'fast';
   videoHdrToneMapping: boolean;
+  closeToTray: boolean;
+  minimizeToTray: boolean;
+  menuBarLyrics: boolean;
+  menuBarLyricsBilingual: boolean;
+  menuBarLyricsMaxChars: number;
   customTaxonomy?: Record<string, Record<string, string[]>>;
   audioReclassifiedV1?: boolean;
 }
@@ -45,6 +50,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   videoEngine: 'auto',
   videoQualityPreset: 'high',
   videoHdrToneMapping: true,
+  closeToTray: true,
+  minimizeToTray: true,
+  menuBarLyrics: true,
+  menuBarLyricsBilingual: false,
+  menuBarLyricsMaxChars: 24,
   audioReclassifiedV1: false,
 };
 

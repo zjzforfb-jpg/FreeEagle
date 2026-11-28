@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, protocol, shell, Tray } from 'electron';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -71,16 +71,152 @@ import {
   findMpvPath,
   listMpvAudioDevices,
 } from './mpvEngine';
-import type { AssetQuery, MediaType, SmartFolderRules } from './types';
+import {
+  exportAssetLrc,
+  getLyricsForAsset,
+  importLyricsFromFile,
+  listVideoSubtitles,
+  loadSubtitleFromPath,
+  loadVideoSubtitle,
+  saveAssetLyrics,
+  searchLyricCandidates,
+} from './lyricsService';
+import type { AssetLyricsData, AssetQuery, MediaType, SmartFolderRules, SubtitleTrackInfo } from './types';
 
 // Ensure packaged FreeEagle.app always shares the existing userData directory (preserving all indexed assets & AI config)
 app.setName('FreeEagle');
 app.setPath('userData', path.join(app.getPath('appData'), 'free-eagle'));
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let trayPlayback = {
+  assetId: null as number | null,
+  mediaType: '' as string,
+  title: '',
+  subtitle: '',
+  isPlaying: false,
+  hasTrack: false,
+  immersiveOpen: false,
+  muted: false,
+  loop: false,
+};
+let trayLyricsAssetId: number | null = null;
+let trayLyricsData: AssetLyricsData | null = null;
+let trayCurrentTime = 0;
+let lastRenderedTrayTitle = '';
+let cachedMenuBarSettings = {
+  menuBarLyrics: true,
+  menuBarLyricsBilingual: false,
+  menuBarLyricsMaxChars: 24,
+};
+
+function syncCachedMenuBarSettings() {
+  const s = readSettings(app.getPath('userData'));
+  cachedMenuBarSettings = {
+    menuBarLyrics: s.menuBarLyrics ?? true,
+    menuBarLyricsBilingual: s.menuBarLyricsBilingual ?? false,
+    menuBarLyricsMaxChars: s.menuBarLyricsMaxChars ?? 24,
+  };
+}
+
+function truncateByVisualWidth(text: string, maxCjkChars: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const maxUnits = Math.max(12, maxCjkChars * 2);
+  let units = 0;
+  let out = '';
+  for (const ch of clean) {
+    const code = ch.codePointAt(0) || 0;
+    const w = code > 0x2e80 ? 2 : 1;
+    if (units + w > maxUnits) {
+      return `${out.trimEnd()}…`;
+    }
+    units += w;
+    out += ch;
+  }
+  return out;
+}
+
+function updateTrayLyricTitle() {
+  if (process.platform !== 'darwin' || !tray || tray.isDestroyed()) return;
+  const applyTitle = (title: string) => {
+    if (title === lastRenderedTrayTitle) return;
+    lastRenderedTrayTitle = title;
+    tray?.setTitle(title);
+  };
+
+  if (
+    !cachedMenuBarSettings.menuBarLyrics ||
+    !trayPlayback.hasTrack ||
+    (trayPlayback.mediaType !== 'music' && trayPlayback.mediaType !== 'sfx')
+  ) {
+    applyTitle('');
+    return;
+  }
+
+  const fallbackTitle = trayLyricsData?.title || trayPlayback.title || 'FreeEagle';
+  let rawText = fallbackTitle;
+  let hasActiveLine = false;
+
+  if (trayLyricsData?.synced && trayLyricsData.lines.length > 0) {
+    const lines = trayLyricsData.lines;
+    const effectiveTime = trayCurrentTime + (trayLyricsData.offsetMs || 0) / 1000;
+    let idx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].time <= effectiveTime + 0.08) idx = i;
+      else break;
+    }
+    if (idx >= 0) {
+      const line = lines[idx];
+      rawText =
+        cachedMenuBarSettings.menuBarLyricsBilingual && line.translation
+          ? `${line.text} · ${line.translation}`
+          : line.text;
+      hasActiveLine = true;
+    }
+  } else if (trayLyricsData?.instrumental) {
+    rawText = `${fallbackTitle} · 纯音乐`;
+  }
+
+  const prefix = trayPlayback.isPlaying ? (hasActiveLine ? '' : '♪ ') : '⏸ ';
+  const truncated = truncateByVisualWidth(rawText, cachedMenuBarSettings.menuBarLyricsMaxChars);
+  applyTitle(truncated ? ` ${prefix}${truncated}` : '');
+}
+
+function ensureTrayLyricsLoaded(assetId: number | null, mediaType: string) {
+  if (!assetId || (mediaType !== 'music' && mediaType !== 'sfx')) {
+    trayLyricsAssetId = null;
+    trayLyricsData = null;
+    trayCurrentTime = 0;
+    updateTrayLyricTitle();
+    return;
+  }
+  if (trayLyricsAssetId === assetId) return;
+  trayLyricsAssetId = assetId;
+  trayLyricsData = null;
+  trayCurrentTime = 0;
+  updateTrayLyricTitle();
+
+  if (!cachedMenuBarSettings.menuBarLyrics) return;
+  const thumbDir = path.join(app.getPath('userData'), 'thumbnails');
+  getLyricsForAsset(assetId, thumbDir, false)
+    .then((data) => {
+      if (trayLyricsAssetId === assetId) {
+        trayLyricsData = data;
+        updateTrayLyricTitle();
+      }
+    })
+    .catch(() => {});
+}
+
 const activeWatchers = new Map<number, fs.FSWatcher>();
 const mpvAudio = new MpvAudioController((state) => {
   mainWindow?.webContents.send('mpv:audio-state', state);
+  if (state.assetId && state.assetId === trayLyricsAssetId && typeof state.currentTime === 'number') {
+    trayCurrentTime = state.currentTime;
+    updateTrayLyricTitle();
+  }
 });
 const mpvVideo = new MpvVideoController();
 
@@ -409,6 +545,54 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('mpv:video-close', () => mpvVideo.close());
 
+  // Lyrics & Video Subtitles
+  ipcMain.handle('lyrics:get', async (_e, assetId: number, forceRefresh = false) => {
+    const data = await getLyricsForAsset(assetId, path.join(app.getPath('userData'), 'thumbnails'), forceRefresh);
+    if (data && assetId === trayLyricsAssetId) {
+      trayLyricsData = data;
+      updateTrayLyricTitle();
+    }
+    return data;
+  });
+  ipcMain.handle('lyrics:search', (_e, query: string, duration = 0) => searchLyricCandidates(query, duration));
+  ipcMain.handle('lyrics:save', (_e, assetId: number, data: AssetLyricsData) => {
+    saveAssetLyrics(assetId, data);
+    if (assetId === trayLyricsAssetId) {
+      trayLyricsData = data;
+      updateTrayLyricTitle();
+    }
+  });
+  ipcMain.handle('lyrics:export-lrc', (_e, assetId: number) => exportAssetLrc(assetId));
+  ipcMain.handle('lyrics:import-dialog', async (_e, assetId: number) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openFile'],
+      title: '导入本地歌词文件',
+      filters: [{ name: 'Lyrics / Subtitles', extensions: ['lrc', 'txt', 'srt', 'vtt'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const data = importLyricsFromFile(assetId, res.filePaths[0]);
+    if (data && assetId === trayLyricsAssetId) {
+      trayLyricsData = data;
+      updateTrayLyricTitle();
+    }
+    return data;
+  });
+
+  ipcMain.handle('subtitles:list', (_e, videoPath: string) => listVideoSubtitles(videoPath));
+  ipcMain.handle('subtitles:load', (_e, videoPath: string, track: SubtitleTrackInfo) =>
+    loadVideoSubtitle(videoPath, track)
+  );
+  ipcMain.handle('subtitles:import-dialog', async () => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openFile'],
+      title: '加载外挂字幕文件',
+      filters: [{ name: 'Subtitles', extensions: ['srt', 'ass', 'ssa', 'vtt'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return loadSubtitleFromPath(res.filePaths[0]);
+  });
+  ipcMain.handle('subtitles:load-path', (_e, filePath: string) => loadSubtitleFromPath(filePath));
+
   // AI Tagging Config & Runners (config stored locally in userData, never in source code)
   const getAiConfigPath = () => path.join(app.getPath('userData'), 'ai-config.json');
   const readAiConfig = (): AiConfig => {
@@ -465,9 +649,17 @@ function registerIpcHandlers() {
 
   // Settings & Storage Management
   ipcMain.handle('settings:get', () => readSettings(app.getPath('userData')));
-  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) =>
-    saveSettings(app.getPath('userData'), patch)
-  );
+  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => {
+    const saved = saveSettings(app.getPath('userData'), patch);
+    syncCachedMenuBarSettings();
+    if (cachedMenuBarSettings.menuBarLyrics && trayPlayback.assetId && !trayLyricsData) {
+      trayLyricsAssetId = null;
+      ensureTrayLyricsLoaded(trayPlayback.assetId, trayPlayback.mediaType);
+    }
+    updateTrayLyricTitle();
+    refreshSystemMenus();
+    return saved;
+  });
   ipcMain.handle('assets:reclassify-audio', (_e, sfxMaxDuration?: number) => {
     const settings = readSettings(app.getPath('userData'));
     const res = reclassifyAudioTypes(sfxMaxDuration ?? settings.sfxMaxDuration);
@@ -676,6 +868,40 @@ function registerIpcHandlers() {
     });
   });
 
+  ipcMain.handle('window:minimize-to-tray', () => {
+    hideWindowToTray();
+  });
+
+  ipcMain.on(
+    'tray:update-playback',
+    (
+      _e,
+      info: {
+        assetId?: number | null;
+        mediaType?: string;
+        title?: string;
+        subtitle?: string;
+        isPlaying?: boolean;
+        hasTrack?: boolean;
+        immersiveOpen?: boolean;
+        muted?: boolean;
+        loop?: boolean;
+      }
+    ) => {
+      trayPlayback = { ...trayPlayback, ...info };
+      ensureTrayLyricsLoaded(trayPlayback.assetId, trayPlayback.mediaType);
+      updateTrayLyricTitle();
+      refreshSystemMenus();
+    }
+  );
+
+  ipcMain.on('tray:update-time', (_e, assetId: number, currentTime: number) => {
+    if (assetId === trayLyricsAssetId && Number.isFinite(currentTime)) {
+      trayCurrentTime = currentTime;
+      updateTrayLyricTitle();
+    }
+  });
+
   const dragIcon = createDragIcon();
   ipcMain.on('os:start-drag', (event, fileOrFiles: string | string[]) => {
     const list = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(
@@ -688,6 +914,197 @@ function registerIpcHandlers() {
       icon: dragIcon,
     });
   });
+}
+
+function loadTrayIcon(): Electron.NativeImage {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'trayTemplate.png'),
+    path.join(__dirname, '../build/trayTemplate.png'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) {
+        img.setTemplateImage(true);
+        return img;
+      }
+    }
+  }
+  const fallback = createDragIcon().resize({ width: 18, height: 18 });
+  fallback.setTemplateImage(true);
+  return fallback;
+}
+
+function isMainWindowVisible(): boolean {
+  return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === 'darwin') {
+    app.focus({ steal: true });
+  }
+  refreshSystemMenus();
+}
+
+function hideWindowToTray() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide();
+  }
+  refreshSystemMenus();
+}
+
+function toggleMainWindow() {
+  if (isMainWindowVisible() && mainWindow?.isFocused()) {
+    hideWindowToTray();
+  } else {
+    showMainWindow();
+  }
+}
+
+function sendTrayCommand(cmd: string, ensureVisible = false) {
+  if (ensureVisible) {
+    showMainWindow();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app:tray-command', cmd);
+  }
+}
+
+function buildPlaybackHeaderLabel(): string {
+  if (!trayPlayback.hasTrack || !trayPlayback.title) {
+    return 'FreeEagle · 暂无播放曲目';
+  }
+  const prefix = trayPlayback.isPlaying ? '▶ 正在播放' : '⏸ 已暂停';
+  const name = trayPlayback.title.length > 26 ? `${trayPlayback.title.slice(0, 26)}…` : trayPlayback.title;
+  return `${prefix}：${name}`;
+}
+
+function buildSharedSystemMenuItems(): Electron.MenuItemConstructorOptions[] {
+  const visible = isMainWindowVisible();
+  return [
+    {
+      label: buildPlaybackHeaderLabel(),
+      enabled: false,
+    },
+    { type: 'separator' },
+    {
+      label: visible ? '收起到顶部状态栏' : '显示 FreeEagle 主窗口',
+      click: () => (visible ? hideWindowToTray() : showMainWindow()),
+    },
+    {
+      label: trayPlayback.immersiveOpen ? '收起沉浸播放 / 歌词页' : '打开沉浸播放 / 歌词页',
+      enabled: trayPlayback.hasTrack,
+      click: () => sendTrayCommand('toggle-immersive', true),
+    },
+    {
+      label: '状态栏显示实时歌词',
+      type: 'checkbox',
+      checked: cachedMenuBarSettings.menuBarLyrics,
+      click: () => {
+        const nextVal = !cachedMenuBarSettings.menuBarLyrics;
+        const saved = saveSettings(app.getPath('userData'), { menuBarLyrics: nextVal });
+        syncCachedMenuBarSettings();
+        if (nextVal && trayPlayback.assetId && !trayLyricsData) {
+          trayLyricsAssetId = null;
+          ensureTrayLyricsLoaded(trayPlayback.assetId, trayPlayback.mediaType);
+        }
+        mainWindow?.webContents.send('settings:updated', saved);
+        updateTrayLyricTitle();
+        refreshSystemMenus();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: trayPlayback.isPlaying ? '暂停播放' : '继续播放',
+      enabled: trayPlayback.hasTrack,
+      click: () => sendTrayCommand('toggle-play'),
+    },
+    {
+      label: '上一首',
+      enabled: trayPlayback.hasTrack,
+      click: () => sendTrayCommand('prev'),
+    },
+    {
+      label: '下一首',
+      enabled: trayPlayback.hasTrack,
+      click: () => sendTrayCommand('next'),
+    },
+    {
+      label: '单曲循环',
+      type: 'checkbox',
+      checked: trayPlayback.loop,
+      enabled: trayPlayback.hasTrack,
+      click: () => sendTrayCommand('toggle-loop'),
+    },
+    {
+      label: '静音',
+      type: 'checkbox',
+      checked: trayPlayback.muted,
+      click: () => sendTrayCommand('toggle-mute'),
+    },
+    { type: 'separator' },
+    {
+      label: '快速跳转素材库 (⌘J)',
+      click: () => sendTrayCommand('quick-jump', true),
+    },
+    {
+      label: '偏好设置... (⌘,)',
+      click: () => sendTrayCommand('open-settings', true),
+    },
+  ];
+}
+
+function buildTrayMenu(): Electron.Menu {
+  return Menu.buildFromTemplate([
+    ...buildSharedSystemMenuItems(),
+    { type: 'separator' },
+    {
+      label: '退出 FreeEagle',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function buildDockMenu(): Electron.Menu {
+  return Menu.buildFromTemplate(buildSharedSystemMenuItems());
+}
+
+function refreshSystemMenus() {
+  if (tray && !tray.isDestroyed()) {
+    const tip =
+      trayPlayback.hasTrack && trayPlayback.title
+        ? `FreeEagle — ${trayPlayback.isPlaying ? '▶ ' : '⏸ '}${trayPlayback.title}`
+        : 'FreeEagle · 本地媒体素材库';
+    tray.setToolTip(tip);
+  }
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setMenu(buildDockMenu());
+  }
+}
+
+function setupTrayAndDock() {
+  syncCachedMenuBarSettings();
+  if (!tray) {
+    tray = new Tray(loadTrayIcon());
+    tray.on('click', () => toggleMainWindow());
+    tray.on('right-click', () => {
+      tray?.popUpContextMenu(buildTrayMenu());
+    });
+  }
+  updateTrayLyricTitle();
+  refreshSystemMenus();
 }
 
 function createWindow() {
@@ -705,7 +1122,31 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
+      backgroundThrottling: false,
     },
+  });
+
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && readSettings(app.getPath('userData')).closeToTray) {
+      e.preventDefault();
+      hideWindowToTray();
+    }
+  });
+
+  mainWindow.on('minimize', () => {
+    if (readSettings(app.getPath('userData')).minimizeToTray) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.restore();
+      }
+      hideWindowToTray();
+    }
+  });
+
+  mainWindow.on('show', () => refreshSystemMenus());
+  mainWindow.on('hide', () => refreshSystemMenus());
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    refreshSystemMenus();
   });
 
   const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
@@ -735,13 +1176,17 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   syncWatchers();
   createWindow();
+  setupTrayAndDock();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    showMainWindow();
   });
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  tray?.destroy();
+  tray = null;
   mpvAudio.dispose();
   mpvVideo.dispose();
   for (const w of activeWatchers.values()) {

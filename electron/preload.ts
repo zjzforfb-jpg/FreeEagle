@@ -2,18 +2,22 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppStats,
   Asset,
+  AssetLyricsData,
   AssetQuery,
   AudioOutputDevice,
   BrokenAssetInfo,
   DuplicateGroup,
   Folder,
   Library,
+  LyricCandidate,
+  LyricLine,
   MediaType,
   MpvAudioState,
   ScanProgress,
   SmartFolder,
   SmartFolderRules,
   StorageInfo,
+  SubtitleTrackInfo,
   Tag,
 } from './types';
 import type { AppSettings } from './settings';
@@ -136,6 +140,26 @@ const eagleApi = {
     }
   ): Promise<void> => ipcRenderer.invoke('mpv:video-open', filePath, title, opts),
   mpvVideoClose: (): Promise<void> => ipcRenderer.invoke('mpv:video-close'),
+
+  // Lyrics & Subtitles
+  getLyrics: (assetId: number, forceRefresh = false): Promise<AssetLyricsData | null> =>
+    ipcRenderer.invoke('lyrics:get', assetId, forceRefresh),
+  searchLyricCandidates: (query: string, duration = 0): Promise<LyricCandidate[]> =>
+    ipcRenderer.invoke('lyrics:search', query, duration),
+  saveLyrics: (assetId: number, data: AssetLyricsData): Promise<void> =>
+    ipcRenderer.invoke('lyrics:save', assetId, data),
+  exportLyricsLrc: (assetId: number): Promise<{ saved: boolean; path?: string }> =>
+    ipcRenderer.invoke('lyrics:export-lrc', assetId),
+  importLyricsDialog: (assetId: number): Promise<AssetLyricsData | null> =>
+    ipcRenderer.invoke('lyrics:import-dialog', assetId),
+  listVideoSubtitles: (videoPath: string): Promise<SubtitleTrackInfo[]> =>
+    ipcRenderer.invoke('subtitles:list', videoPath),
+  loadVideoSubtitle: (videoPath: string, track: SubtitleTrackInfo): Promise<LyricLine[]> =>
+    ipcRenderer.invoke('subtitles:load', videoPath, track),
+  importSubtitleDialog: (): Promise<{ label: string; cues: LyricLine[] } | null> =>
+    ipcRenderer.invoke('subtitles:import-dialog'),
+  loadSubtitlePath: (filePath: string): Promise<{ label: string; cues: LyricLine[] } | null> =>
+    ipcRenderer.invoke('subtitles:load-path', filePath),
   importEagleLibraryDialog: (): Promise<{ imported: number; libraries: string[] } | null> =>
     ipcRenderer.invoke('eagle:import-dialog'),
   importEagleLibraryPath: (rootPath: string): Promise<{ imported: number; libraries: string[] }> =>
@@ -187,6 +211,19 @@ const eagleApi = {
   copyFileToClipboard: (filePath: string): Promise<boolean> => ipcRenderer.invoke('os:copy-file', filePath),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('os:copy-text', text),
   startDrag: (fileOrFiles: string | string[]): void => ipcRenderer.send('os:start-drag', fileOrFiles),
+  minimizeToTray: (): Promise<void> => ipcRenderer.invoke('window:minimize-to-tray'),
+  syncTrayPlayback: (info: {
+    assetId?: number | null;
+    mediaType?: MediaType | '';
+    title: string;
+    subtitle?: string;
+    isPlaying: boolean;
+    hasTrack: boolean;
+    immersiveOpen: boolean;
+    muted: boolean;
+    loop: boolean;
+  }): void => ipcRenderer.send('tray:update-playback', info),
+  syncTrayTime: (assetId: number, currentTime: number): void => ipcRenderer.send('tray:update-time', assetId, currentTime),
   mediaUrl: (filePath: string): string => `media://local?path=${encodeURIComponent(filePath)}`,
 
   // Events
@@ -218,6 +255,39 @@ const eagleApi = {
     const listener = (_: Electron.IpcRendererEvent, data: MpvAudioState) => cb(data);
     ipcRenderer.on('mpv:audio-state', listener);
     return () => ipcRenderer.removeListener('mpv:audio-state', listener);
+  },
+  onTrayCommand: (
+    cb: (
+      cmd:
+        | 'toggle-play'
+        | 'next'
+        | 'prev'
+        | 'toggle-immersive'
+        | 'toggle-mute'
+        | 'toggle-loop'
+        | 'open-settings'
+        | 'quick-jump'
+    ) => void
+  ): (() => void) => {
+    const listener = (
+      _: Electron.IpcRendererEvent,
+      cmd:
+        | 'toggle-play'
+        | 'next'
+        | 'prev'
+        | 'toggle-immersive'
+        | 'toggle-mute'
+        | 'toggle-loop'
+        | 'open-settings'
+        | 'quick-jump'
+    ) => cb(cmd);
+    ipcRenderer.on('app:tray-command', listener);
+    return () => ipcRenderer.removeListener('app:tray-command', listener);
+  },
+  onSettingsUpdated: (cb: (settings: AppSettings) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, data: AppSettings) => cb(data);
+    ipcRenderer.on('settings:updated', listener);
+    return () => ipcRenderer.removeListener('settings:updated', listener);
   },
 };
 

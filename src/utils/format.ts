@@ -33,16 +33,17 @@ export function formatChannels(channels?: number, layout?: string): string {
   return `${channels} 声道`;
 }
 
-export function isHiResAudio(asset: Pick<Asset, 'sample_rate' | 'bit_depth' | 'ext'>): boolean {
+export function isHiResAudio(asset: Pick<Asset, 'sample_rate' | 'bit_depth' | 'ext'> & { audio_codec?: string }): boolean {
   const ext = (asset.ext || '').toLowerCase();
   if (ext === 'dsf' || ext === 'dff') return true;
+  if (!isLosslessAudio(asset)) return false;
   if ((asset.sample_rate || 0) > 48000) return true;
   if ((asset.bit_depth || 0) >= 24 && (asset.sample_rate || 0) >= 44100) return true;
   return false;
 }
 
 const LOSSLESS_EXTS = new Set(['flac', 'wav', 'aiff', 'aif', 'alac', 'ape', 'wv', 'dsf', 'dff']);
-export function isLosslessAudio(asset: Pick<Asset, 'ext' | 'audio_codec'>): boolean {
+export function isLosslessAudio(asset: Pick<Asset, 'ext'> & { audio_codec?: string }): boolean {
   const ext = (asset.ext || '').toLowerCase();
   const codec = (asset.audio_codec || '').toLowerCase();
   if (LOSSLESS_EXTS.has(ext)) return true;
@@ -68,7 +69,7 @@ export function formatAudioSpecShort(asset: Pick<Asset, 'sample_rate' | 'bit_dep
   const parts: string[] = [];
   if (asset.audio_codec) parts.push(asset.audio_codec);
   else if (asset.ext) parts.push(asset.ext.toUpperCase());
-  const bd = formatBitDepth(asset.bit_depth);
+  const bd = isLosslessAudio(asset) ? formatBitDepth(asset.bit_depth) : '';
   const sr = formatSampleRate(asset.sample_rate);
   if (bd && sr) parts.push(`${bd} / ${sr}`);
   else if (sr) parts.push(sr);

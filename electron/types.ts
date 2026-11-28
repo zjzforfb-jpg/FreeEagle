@@ -100,6 +100,7 @@ export interface Asset {
   thumbnail_path: string | null;
   sprite_path: string | null;
   markers_json: string | null;
+  lyrics_json?: string | null;
   rating: number;
   is_favorite: number;
   is_deleted: number;
@@ -212,5 +213,53 @@ export interface StorageInfo {
   ffmpegPath: string | null;
   ffprobePath: string | null;
   mpvPath: string | null;
+}
+
+export interface LyricLine {
+  time: number;
+  endTime?: number;
+  text: string;
+  translation?: string;
+}
+
+export interface LyricCandidate {
+  id: string;
+  source: 'embedded' | 'local' | 'lrclib' | 'netease';
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+  synced: boolean;
+  instrumental?: boolean;
+  hasTranslation?: boolean;
+  lrc: string;
+  tlyric?: string;
+  score: number;
+}
+
+export interface AssetLyricsData {
+  assetId: number;
+  source: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  coverPath?: string | null;
+  synced: boolean;
+  instrumental: boolean;
+  offsetMs: number;
+  lrc: string;
+  tlyric?: string;
+  lines: LyricLine[];
+}
+
+export interface SubtitleTrackInfo {
+  id: string;
+  kind: 'external' | 'embedded';
+  label: string;
+  lang?: string;
+  codec?: string;
+  path?: string;
+  streamIndex?: number;
+  bitmapOnly?: boolean;
 }
 

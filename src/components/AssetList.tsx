@@ -32,6 +32,7 @@ interface AssetListProps {
   assets: Asset[];
   selectedIds: Set<number>;
   focusAssetId: number | null;
+  revealTrigger?: number;
   playingAssetId: number | null;
   isPlaying: boolean;
   viewMode: 'list' | 'grid';
@@ -426,7 +427,7 @@ const GridCard = memo<CardItemProps>(
           <div className="text-[10px] opacity-50 truncate mt-0.5">
             {asset.notes
               ? `📝 ${asset.notes}`
-              : asset.sample_rate > 48000
+              : asset.sample_rate > 48000 && isLosslessAudio(asset)
               ? `${formatSampleRate(asset.sample_rate)} ${formatBitDepth(asset.bit_depth)}`.trim()
               : asset.tags[0]
               ? `#${asset.tags[0].name}`
@@ -443,6 +444,7 @@ export const AssetList: React.FC<AssetListProps> = ({
   assets,
   selectedIds,
   focusAssetId,
+  revealTrigger = 0,
   playingAssetId,
   isPlaying,
   viewMode,
@@ -493,7 +495,7 @@ export const AssetList: React.FC<AssetListProps> = ({
     localStorage.setItem('fe-col-widths', JSON.stringify(colWidths));
   }, [colWidths]);
 
-  // Auto-scroll to focused item when navigating via keyboard ↑ / ↓
+  // Auto-scroll to focused item when navigating via keyboard ↑ / ↓ or returning from ImmersivePlayer
   useEffect(() => {
     if (!focusAssetId || !scrollRef.current) return;
     const idx = assets.findIndex((a) => a.id === focusAssetId);
@@ -506,7 +508,9 @@ export const AssetList: React.FC<AssetListProps> = ({
     if (viewMode === 'list') {
       const itemTop = idx * ROW_HEIGHT;
       const itemBottom = itemTop + ROW_HEIGHT;
-      if (itemTop < curTop) {
+      if (revealTrigger > 0 && (itemTop < curTop || itemBottom > curTop + viewH)) {
+        el.scrollTo({ top: Math.max(0, itemTop - viewH / 2 + ROW_HEIGHT / 2), behavior: 'smooth' });
+      } else if (itemTop < curTop) {
         el.scrollTo({ top: itemTop, behavior: 'smooth' });
       } else if (itemBottom > curTop + viewH) {
         el.scrollTo({ top: itemBottom - viewH, behavior: 'smooth' });
@@ -520,13 +524,15 @@ export const AssetList: React.FC<AssetListProps> = ({
       const rowIdx = Math.floor(idx / cols);
       const itemTop = rowIdx * rowStride;
       const itemBottom = itemTop + cardH;
-      if (itemTop < curTop) {
+      if (revealTrigger > 0 && (itemTop < curTop || itemBottom > curTop + viewH)) {
+        el.scrollTo({ top: Math.max(0, itemTop - viewH / 2 + cardH / 2), behavior: 'smooth' });
+      } else if (itemTop < curTop) {
         el.scrollTo({ top: itemTop, behavior: 'smooth' });
       } else if (itemBottom > curTop + viewH) {
         el.scrollTo({ top: itemBottom - viewH + 16, behavior: 'smooth' });
       }
     }
-  }, [focusAssetId, assets, viewMode, cardSize, viewport.w]);
+  }, [focusAssetId, revealTrigger, assets, viewMode, cardSize, viewport.w]);
 
   const handleDragAsset = (asset: Asset) => {
     if (selectedIds.has(asset.id) && selectedIds.size > 1) {
@@ -952,7 +958,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                     </div>
                     <div className="text-[10px] opacity-50 truncate">
                       {asset.audio_codec || asset.video_codec || asset.ext.toUpperCase()}
-                      {asset.bit_depth ? ` · ${formatBitDepth(asset.bit_depth)}` : ''}
+                      {asset.bit_depth && isLosslessAudio(asset) ? ` · ${formatBitDepth(asset.bit_depth)}` : ''}
                       {asset.sample_rate ? ` · ${formatSampleRate(asset.sample_rate)}` : ''}
                       {asset.bitrate ? ` · ${asset.bitrate}kbps` : ''}
                       {asset.bpm ? ` · ${asset.bpm} BPM` : ''}

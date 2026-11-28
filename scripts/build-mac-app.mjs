@@ -41,8 +41,8 @@ const plistSets = [
   ['Set :CFBundleExecutable FreeEagle'],
   ['Set :CFBundleIdentifier com.freeeagle.app'],
   ['Set :CFBundleIconFile icon.icns'],
-  ['Set :CFBundleShortVersionString 1.2.0'],
-  ['Set :CFBundleVersion 1.2.0'],
+  ['Set :CFBundleShortVersionString 1.3.0'],
+  ['Set :CFBundleVersion 1.3.0'],
 ];
 for (const [cmd] of plistSets) {
   try {
@@ -64,6 +64,12 @@ const iconPngSrc = path.join(rootDir, 'build/icon.png');
 if (fs.existsSync(iconPngSrc)) {
   fs.copyFileSync(iconPngSrc, path.join(resourcesDir, 'drag-icon.png'));
 }
+for (const trayFile of ['trayTemplate.png', 'trayTemplate@2x.png']) {
+  const src = path.join(rootDir, 'build', trayFile);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, path.join(resourcesDir, trayFile));
+  }
+}
 
 // Copy app bundle payload into Contents/Resources/app
 const appPayloadDir = path.join(resourcesDir, 'app');
@@ -75,7 +81,7 @@ fs.writeFileSync(
     {
       name: 'free-eagle',
       productName: 'FreeEagle',
-      version: '1.2.0',
+      version: '1.3.0',
       description: 'Local media asset manager for video editors',
       main: 'dist-electron/main.js',
     },

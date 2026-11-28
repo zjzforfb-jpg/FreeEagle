@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Copy,
   ExternalLink,
+  Film,
   FolderPlus,
   FolderOpen,
   GripHorizontal,
@@ -10,17 +11,27 @@ import {
   Music,
   Palette,
   Plus,
+  RefreshCw,
   Star,
   Tag as TagIcon,
   X,
 } from 'lucide-react';
 import type { Asset, Folder, Tag } from '../types';
-import { formatDuration, formatFileSize } from '../utils/format';
+import {
+  formatBitDepth,
+  formatChannels,
+  formatDuration,
+  formatFileSize,
+  formatSampleRate,
+  isHiResAudio,
+  isLosslessAudio,
+} from '../utils/format';
 
 interface InspectorProps {
   asset: Asset | null;
   allTags: Tag[];
   folders: Folder[];
+  mpvAvailable?: boolean;
   getCurrentPlaybackTime?: () => number;
   onRate: (asset: Asset, rating: number) => void;
   onToggleFavorite: (asset: Asset) => void;
@@ -30,6 +41,8 @@ interface InspectorProps {
   onRenameAsset: (assetId: number, newName: string) => void;
   onAddToFolder: (assetId: number, folderId: number) => void;
   onOpenLightbox: (asset: Asset) => void;
+  onOpenMpvCinema?: (asset: Asset) => void;
+  onReprobeMeta?: (assetId: number) => void;
   onToast: (msg: string) => void;
 }
 
@@ -37,6 +50,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   asset,
   allTags,
   folders,
+  mpvAvailable,
   getCurrentPlaybackTime,
   onRate,
   onToggleFavorite,
@@ -46,6 +60,8 @@ export const Inspector: React.FC<InspectorProps> = ({
   onRenameAsset,
   onAddToFolder,
   onOpenLightbox,
+  onOpenMpvCinema,
+  onReprobeMeta,
   onToast,
 }) => {
   const [newTag, setNewTag] = useState('');
@@ -143,14 +159,49 @@ export const Inspector: React.FC<InspectorProps> = ({
           )}
 
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-500/20 text-blue-400">
-              {asset.ext.toUpperCase()}
-            </span>
-            <span className="flex items-center gap-1 text-[10px] opacity-60">
+            <div className="flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-500/20 text-blue-400">
+                {asset.ext.toUpperCase()}
+              </span>
+              {(asset.media_type === 'music' || asset.media_type === 'sfx') && isHiResAudio(asset) && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                  Hi-Res
+                </span>
+              )}
+              {(asset.media_type === 'music' || asset.media_type === 'sfx') &&
+                !isHiResAudio(asset) &&
+                isLosslessAudio(asset) && (
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                    无损
+                  </span>
+                )}
+              {asset.media_type === 'video' && asset.hdr_type && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300">
+                  {asset.hdr_type}
+                </span>
+              )}
+              {asset.media_type === 'video' && asset.width >= 3840 && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300">4K</span>
+              )}
+            </div>
+            <span className="flex items-center gap-1 text-[10px] opacity-60 shrink-0">
               <GripHorizontal className="w-3.5 h-3.5" />
               拖入剪辑软件
             </span>
           </div>
+
+          {asset.media_type === 'video' && mpvAvailable && onOpenMpvCinema && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenMpvCinema(asset);
+              }}
+              className="w-full mb-2 py-1.5 px-2.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/30 text-purple-300 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Film className="w-3.5 h-3.5" />
+              mpv 影院级硬解播放
+            </button>
+          )}
 
           <input
             value={nameInput}
@@ -332,7 +383,19 @@ export const Inspector: React.FC<InspectorProps> = ({
 
       {/* File Meta & Actions */}
       <div className="p-4 space-y-2 text-[11px]">
-        <div className="opacity-65 font-medium">文件信息</div>
+        <div className="flex items-center justify-between">
+          <span className="opacity-65 font-medium">文件信息</span>
+          {onReprobeMeta && (asset.media_type === 'music' || asset.media_type === 'sfx' || asset.media_type === 'video') && (
+            <button
+              onClick={() => onReprobeMeta(asset.id)}
+              title="使用 ffprobe 重新深度探测采样率 / 位深 / 编码 / HDR 参数"
+              className="text-[10px] opacity-60 hover:opacity-100 flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10"
+            >
+              <RefreshCw className="w-2.5 h-2.5" />
+              刷新规格
+            </button>
+          )}
+        </div>
         <div className="flex justify-between">
           <span className="opacity-55">时长</span>
           <span className="tabular-nums">{formatDuration(asset.duration)}</span>
@@ -347,6 +410,49 @@ export const Inspector: React.FC<InspectorProps> = ({
             <span className="tabular-nums">
               {asset.width} × {asset.height}
             </span>
+          </div>
+        )}
+        {asset.video_codec && (
+          <div className="flex justify-between">
+            <span className="opacity-55">视频编码</span>
+            <span className="tabular-nums">
+              {asset.video_codec}
+              {asset.fps > 0 ? ` · ${asset.fps} fps` : ''}
+            </span>
+          </div>
+        )}
+        {asset.hdr_type && (
+          <div className="flex justify-between">
+            <span className="opacity-55">动态范围</span>
+            <span className="text-purple-300 font-medium">{asset.hdr_type}</span>
+          </div>
+        )}
+        {asset.audio_codec && (
+          <div className="flex justify-between">
+            <span className="opacity-55">音频编码</span>
+            <span className="tabular-nums">{asset.audio_codec}</span>
+          </div>
+        )}
+        {asset.sample_rate > 0 && (
+          <div className="flex justify-between">
+            <span className="opacity-55">采样率</span>
+            <span className={`tabular-nums ${asset.sample_rate > 48000 ? 'text-amber-300 font-medium' : ''}`}>
+              {formatSampleRate(asset.sample_rate)}
+            </span>
+          </div>
+        )}
+        {asset.bit_depth > 0 && (
+          <div className="flex justify-between">
+            <span className="opacity-55">位深</span>
+            <span className={`tabular-nums ${asset.bit_depth >= 24 ? 'text-amber-300 font-medium' : ''}`}>
+              {formatBitDepth(asset.bit_depth)}
+            </span>
+          </div>
+        )}
+        {asset.channels > 0 && (
+          <div className="flex justify-between">
+            <span className="opacity-55">声道</span>
+            <span>{formatChannels(asset.channels, asset.channel_layout)}</span>
           </div>
         )}
         {asset.bitrate > 0 && (

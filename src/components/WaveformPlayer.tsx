@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Flag,
   Flame,
+  Headphones,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   SkipBack,
   SkipForward,
@@ -11,8 +13,14 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { Asset, AssetMarker } from '../types';
-import { computeWaveformPeaks, formatDuration } from '../utils/format';
+import type { AppSettings, Asset, AssetMarker, AudioOutputDevice, MpvAudioState } from '../types';
+import {
+  computeWaveformPeaks,
+  formatAudioSpecShort,
+  formatDuration,
+  formatSampleRate,
+  isHiResAudio,
+} from '../utils/format';
 
 interface WaveformPlayerProps {
   asset: Asset | null;
@@ -22,10 +30,27 @@ interface WaveformPlayerProps {
   onPrev: () => void;
   onStop?: () => void;
   audioRef: React.RefObject<HTMLAudioElement | null>;
+  activeBackend: 'html5' | 'mpv';
+  mpvState: MpvAudioState | null;
+  mpvAvailable: boolean;
+  mpvAudioDevices: AudioOutputDevice[];
+  webAudioDevices: AudioOutputDevice[];
+  settings: AppSettings;
+  volume: number; // 0..200 (100 = normal)
+  muted: boolean;
+  loop: boolean;
+  speed: number;
   chorusPreview: boolean;
   chorusMode?: 'auto' | '20' | '30' | '40';
   onTrackEnded?: 'next' | 'loop' | 'stop';
   onToggleChorusPreview: () => void;
+  onSeek: (seconds: number) => void;
+  onVolumeChange: (vol0to200: number) => void;
+  onMutedChange: (muted: boolean) => void;
+  onLoopChange: (loop: boolean) => void;
+  onSpeedChange: (speed: number) => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onRefreshAudioDevices: () => void;
   onWaveformComputed: (assetId: number, peaksJson: string, duration: number) => void;
   onUpdateMarkers: (assetId: number, markers: AssetMarker[]) => void;
 }
@@ -38,24 +63,46 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   onPrev,
   onStop,
   audioRef,
+  activeBackend,
+  mpvState,
+  mpvAvailable,
+  mpvAudioDevices,
+  webAudioDevices,
+  settings,
+  volume,
+  muted,
+  loop,
+  speed,
   chorusPreview,
   chorusMode = 'auto',
   onTrackEnded = 'next',
   onToggleChorusPreview,
+  onSeek,
+  onVolumeChange,
+  onMutedChange,
+  onLoopChange,
+  onSpeedChange,
+  onUpdateSettings,
+  onRefreshAudioDevices,
   onWaveformComputed,
   onUpdateMarkers,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const waveContainerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(0.85);
-  const [muted, setMuted] = useState(false);
-  const [loop, setLoop] = useState(false);
+  const [htmlCurrentTime, setHtmlCurrentTime] = useState(0);
+  const [htmlDuration, setHtmlDuration] = useState(0);
   const [peaks, setPeaks] = useState<number[]>([]);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [showAudioMenu, setShowAudioMenu] = useState(false);
+
+  const isMpvActiveForAsset = activeBackend === 'mpv' && mpvState?.assetId === asset?.id;
+  const currentTime = isMpvActiveForAsset ? mpvState?.currentTime || 0 : htmlCurrentTime;
+  const duration =
+    isMpvActiveForAsset && (mpvState?.duration || 0) > 0
+      ? mpvState!.duration
+      : htmlDuration || asset?.duration || 0;
 
   const climaxRatio = useMemo(() => {
     if (chorusMode === '20') return 0.2;
@@ -87,11 +134,11 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
 
   useEffect(() => {
     if (!audioRef.current) return;
-    audioRef.current.volume = muted ? 0 : volume;
+    audioRef.current.volume = muted ? 0 : Math.min(1, volume / 100);
     audioRef.current.loop = loop || onTrackEnded === 'loop';
-  }, [volume, muted, loop, onTrackEnded, audioRef]);
+    audioRef.current.playbackRate = speed;
+  }, [volume, muted, loop, speed, onTrackEnded, audioRef]);
 
-  // Track container width smoothly with ResizeObserver so canvas never overflows on window resize
   useEffect(() => {
     const el = waveContainerRef.current;
     if (!el) return;
@@ -105,13 +152,13 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   useEffect(() => {
     if (!asset || (asset.media_type !== 'music' && asset.media_type !== 'sfx')) {
       setPeaks([]);
-      setCurrentTime(0);
-      setDuration(0);
+      setHtmlCurrentTime(0);
+      setHtmlDuration(0);
       return;
     }
 
-    setDuration(asset.duration || 0);
-    setCurrentTime(0);
+    setHtmlDuration(asset.duration || 0);
+    setHtmlCurrentTime(0);
 
     if (asset.waveform_json) {
       try {
@@ -132,11 +179,15 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     const url = window.eagle.mediaUrl(asset.path);
     const timer = setTimeout(() => {
       computeWaveformPeaks(url, 120, controller.signal)
-        .then(({ peaks: computed, duration: decodedDuration }) => {
-          if (cancelled) return;
-          setPeaks(computed);
-          if (decodedDuration > 0) setDuration(decodedDuration);
-          onWaveformComputed(asset.id, JSON.stringify(computed), decodedDuration);
+        .catch(() => {
+          if (cancelled || controller.signal.aborted) return null;
+          return window.eagle.extractWaveformFfmpeg(asset.path);
+        })
+        .then((res) => {
+          if (cancelled || !res) return;
+          setPeaks(res.peaks);
+          if (res.duration > 0) setHtmlDuration(res.duration);
+          onWaveformComputed(asset.id, JSON.stringify(res.peaks), res.duration);
         })
         .catch(() => {});
     }, 260);
@@ -152,16 +203,17 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     const audio = audioRef.current;
     if (!audio) return;
 
-    const onTime = () => setCurrentTime(audio.currentTime || 0);
+    const onTime = () => setHtmlCurrentTime(audio.currentTime || 0);
     const onLoaded = () => {
       if (audio.duration && Number.isFinite(audio.duration)) {
-        setDuration(audio.duration);
-        if (chorusPreview && audio.currentTime < 1) {
+        setHtmlDuration(audio.duration);
+        if (chorusPreview && audio.currentTime < 1 && activeBackend === 'html5') {
           audio.currentTime = audio.duration * climaxRatio;
         }
       }
     };
     const onEnded = () => {
+      if (activeBackend !== 'html5') return;
       if (loop || onTrackEnded === 'loop') return;
       if (onTrackEnded === 'stop') {
         onStop?.();
@@ -178,9 +230,9 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
       audio.removeEventListener('loadedmetadata', onLoaded);
       audio.removeEventListener('ended', onEnded);
     };
-  }, [audioRef, chorusPreview, climaxRatio, loop, onTrackEnded, onNext, onStop]);
+  }, [audioRef, chorusPreview, climaxRatio, loop, onTrackEnded, onNext, onStop, activeBackend]);
 
-  // Draw waveform + markers on Canvas (fully responsive to containerWidth)
+  // Draw waveform + markers on Canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = waveContainerRef.current;
@@ -199,7 +251,6 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     ctx.clearRect(0, 0, width, height);
 
     const raw = peaks.length > 0 ? peaks : Array.from({ length: 120 }, () => 0.15);
-    // Downsample bars gracefully on very narrow windows so bars stay crisp
     const targetBars = width < 260 ? 60 : width < 420 ? 90 : raw.length;
     const data: number[] =
       targetBars === raw.length
@@ -234,7 +285,6 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
       ctx.fill();
     }
 
-    // Draw Marker flags
     if (duration > 0 && markers.length > 0) {
       for (const m of markers) {
         const mx = Math.max(2, Math.min(width - 2, (m.time / duration) * width));
@@ -254,16 +304,15 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   }, [peaks, currentTime, duration, hoverRatio, markers, containerWidth]);
 
   const seekByClientX = (clientX: number, targetEl: HTMLCanvasElement, autoPlay = false) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const totalDur = audio.duration && Number.isFinite(audio.duration) ? audio.duration : duration;
-    if (!totalDur) return;
+    if (!duration) return;
     const rect = targetEl.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const nextTime = ratio * totalDur;
-    audio.currentTime = nextTime;
-    setCurrentTime(nextTime);
-    if (autoPlay && audio.paused) {
+    const nextTime = ratio * duration;
+    if (activeBackend === 'html5') {
+      setHtmlCurrentTime(nextTime);
+    }
+    onSeek(nextTime);
+    if (autoPlay && !isPlaying) {
       onTogglePlay();
     }
   };
@@ -280,7 +329,7 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
       window.removeEventListener('mousemove', onWinMove);
       window.removeEventListener('mouseup', onWinUp);
     };
-  }, [isScrubbing, duration]);
+  }, [isScrubbing, duration, activeBackend]);
 
   const addCurrentMarker = () => {
     if (!asset || !duration) return;
@@ -294,9 +343,21 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
     onUpdateMarkers(asset.id, next);
   };
 
+  const specShort = asset ? formatAudioSpecShort(asset) : '';
+  const signalTooltip = useMemo(() => {
+    if (activeBackend !== 'mpv' || !mpvState) {
+      const webLabel = webAudioDevices.find((d) => d.id === settings.webAudioDeviceId)?.label || '系统默认端口';
+      return `Web 音频引擎 · 输出端口: ${webLabel}`;
+    }
+    const inSr = mpvState.sourceParams?.samplerate ? formatSampleRate(mpvState.sourceParams.samplerate) : '-';
+    const outSr = mpvState.outputParams?.samplerate ? formatSampleRate(mpvState.outputParams.samplerate) : '-';
+    const devLabel = mpvAudioDevices.find((d) => d.id === settings.mpvAudioDevice)?.label || settings.mpvAudioDevice;
+    return `mpv CoreAudio${settings.audioExclusive ? ' 独占直通' : ''} | 输入: ${inSr} ${mpvState.sourceParams?.format || ''} → 输出: ${outSr} ${mpvState.outputParams?.format || ''} | 端口: ${devLabel}`;
+  }, [activeBackend, mpvState, mpvAudioDevices, webAudioDevices, settings]);
+
   return (
     <footer
-      className="shrink-0 border-t px-4 py-2 flex flex-col gap-1.5"
+      className="shrink-0 border-t px-4 py-2 flex flex-col gap-1.5 relative"
       style={{ backgroundColor: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}
     >
       {/* Markers chip bar when markers exist */}
@@ -313,10 +374,8 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
             >
               <button
                 onClick={() => {
-                  if (audioRef.current) {
-                    audioRef.current.currentTime = m.time;
-                    if (!isPlaying) onTogglePlay();
-                  }
+                  onSeek(m.time);
+                  if (!isPlaying) onTogglePlay();
                 }}
                 className="hover:underline"
               >
@@ -333,20 +392,213 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
         </div>
       )}
 
+      {/* Audio Output Port & Channel Quick-Switch Popover */}
+      {showAudioMenu && (
+        <div
+          className="absolute right-4 bottom-[82px] w-80 rounded-xl border border-white/15 shadow-2xl p-3.5 z-50 text-[11px] space-y-3"
+          style={{ backgroundColor: 'var(--bg-elevated)' }}
+        >
+          <div className="flex items-center justify-between border-b border-white/10 pb-2">
+            <span className="font-semibold text-[12px] flex items-center gap-1.5">
+              <Headphones className="w-3.5 h-3.5 text-blue-400" />
+              音频输出与信号链路
+            </span>
+            <button onClick={() => setShowAudioMenu(false)} className="opacity-60 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Live Signal Chain Readout */}
+          <div className="rounded-lg bg-black/25 border border-white/10 px-2.5 py-2 space-y-1 text-[10px]">
+            <div className="flex justify-between">
+              <span className="opacity-55">当前引擎</span>
+              <span className={activeBackend === 'mpv' ? 'text-amber-300 font-semibold' : 'text-blue-300'}>
+                {activeBackend === 'mpv'
+                  ? `mpv CoreAudio${settings.audioExclusive ? ' (独占 Bit-Perfect)' : ''}`
+                  : 'Chromium Web Audio'}
+              </span>
+            </div>
+            {activeBackend === 'mpv' && mpvState?.sourceParams?.samplerate && (
+              <div className="flex justify-between">
+                <span className="opacity-55">信号通路</span>
+                <span className="tabular-nums text-emerald-300">
+                  {formatSampleRate(mpvState.sourceParams.samplerate)} {mpvState.sourceParams.format || ''} →{' '}
+                  {mpvState.outputParams?.samplerate
+                    ? `${formatSampleRate(mpvState.outputParams.samplerate)} ${mpvState.outputParams.format || ''}`
+                    : 'DAC'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Engine Mode */}
+          <div className="space-y-1">
+            <div className="opacity-60">音频引擎</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  ['auto', '智能'],
+                  ['mpv', 'mpv 发烧'],
+                  ['html5', 'Web 轻量'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  disabled={id === 'mpv' && !mpvAvailable}
+                  onClick={() => onUpdateSettings({ audioEngine: id })}
+                  className={`py-1 rounded border text-center transition-colors disabled:opacity-35 ${
+                    settings.audioEngine === id
+                      ? 'bg-blue-600/25 border-blue-500/50 text-blue-300 font-medium'
+                      : 'border-white/10 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Output Port Picker */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="opacity-60">
+                输出端口 ({activeBackend === 'mpv' || settings.audioEngine === 'mpv' ? 'CoreAudio' : '系统端口'})
+              </span>
+              <button
+                onClick={onRefreshAudioDevices}
+                className="opacity-60 hover:opacity-100 flex items-center gap-0.5 text-[10px]"
+              >
+                <RefreshCw className="w-2.5 h-2.5" />
+                刷新
+              </button>
+            </div>
+            {mpvAvailable && settings.audioEngine !== 'html5' ? (
+              <select
+                value={settings.mpvAudioDevice}
+                onChange={(e) => onUpdateSettings({ mpvAudioDevice: e.target.value })}
+                className="w-full rounded-lg px-2 py-1.5 border border-white/10"
+                style={{ backgroundColor: 'var(--bg-input)' }}
+              >
+                <option value="auto">自动选择（跟随系统默认）</option>
+                {mpvAudioDevices
+                  .filter((d) => d.id !== 'auto')
+                  .map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+              </select>
+            ) : (
+              <select
+                value={settings.webAudioDeviceId}
+                onChange={(e) => onUpdateSettings({ webAudioDeviceId: e.target.value })}
+                className="w-full rounded-lg px-2 py-1.5 border border-white/10"
+                style={{ backgroundColor: 'var(--bg-input)' }}
+              >
+                <option value="">默认输出设备</option>
+                {webAudioDevices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* CoreAudio Exclusive Toggle */}
+          {mpvAvailable && (
+            <label className="flex items-center justify-between cursor-pointer">
+              <span>CoreAudio 独占模式（绕过系统混音）</span>
+              <input
+                type="checkbox"
+                checked={settings.audioExclusive}
+                onChange={(e) => onUpdateSettings({ audioExclusive: e.target.checked })}
+                className="w-3.5 h-3.5 accent-blue-500"
+              />
+            </label>
+          )}
+
+          {/* Channel Mode */}
+          <div className="space-y-1">
+            <div className="opacity-60">声道监听</div>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ['stereo', '立体声'],
+                  ['left', '左声道'],
+                  ['right', '右声道'],
+                  ['mono', '单声道'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  onClick={() => onUpdateSettings({ audioChannelMode: mode })}
+                  className={`py-1 rounded border text-center ${
+                    settings.audioChannelMode === mode
+                      ? 'bg-blue-600/25 border-blue-500/50 text-blue-300 font-medium'
+                      : 'border-white/10 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Playback Speed */}
+          <div className="space-y-1">
+            <div className="opacity-60">试听倍速</div>
+            <div className="grid grid-cols-6 gap-1">
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
+                <button
+                  key={r}
+                  onClick={() => onSpeedChange(r)}
+                  className={`py-1 rounded border text-center tabular-nums ${
+                    speed === r
+                      ? 'bg-blue-600/25 border-blue-500/50 text-blue-300 font-medium'
+                      : 'border-white/10 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {r}x
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="h-[62px] flex items-center gap-3 min-w-0">
-        {/* Track info */}
-        <div className="w-40 lg:w-52 shrink-0 min-w-0">
+        {/* Track info + Spec pill */}
+        <div className="w-44 lg:w-56 shrink-0 min-w-0">
           {asset ? (
             <>
-              <div className="text-[13px] font-medium truncate" title={asset.name}>
-                {asset.name}
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[13px] font-medium truncate" title={asset.name}>
+                  {asset.name}
+                </span>
+                {isHiResAudio(asset) && (
+                  <span className="shrink-0 text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 font-bold">
+                    Hi-Res
+                  </span>
+                )}
               </div>
-              <div className="text-[11px] opacity-55 truncate">{asset.folder_name}</div>
+              <div className="text-[10px] opacity-60 truncate flex items-center gap-1.5" title={signalTooltip}>
+                <span className="truncate">{specShort || asset.folder_name}</span>
+                <span
+                  className={`shrink-0 px-1 rounded text-[9px] font-medium ${
+                    activeBackend === 'mpv'
+                      ? settings.audioExclusive
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-white/10 text-zinc-300'
+                  }`}
+                >
+                  {activeBackend === 'mpv' ? (settings.audioExclusive ? 'MPV独占' : 'MPV') : 'WEB'}
+                </span>
+              </div>
             </>
           ) : (
-            <div className="text-[11px] opacity-50">
-              ↑↓切歌 · Space播/停 · ⌘J跳转 · T打标
-            </div>
+            <div className="text-[11px] opacity-50">↑↓切歌 · Space播/停 · ⌘J跳转 · T打标</div>
           )}
         </div>
 
@@ -400,12 +652,10 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
               className="absolute inset-0 w-full h-full block cursor-pointer"
             />
           </div>
-          <span className="text-[11px] opacity-50 tabular-nums w-10 shrink-0">
-            {formatDuration(duration)}
-          </span>
+          <span className="text-[11px] opacity-50 tabular-nums w-10 shrink-0">{formatDuration(duration)}</span>
         </div>
 
-        {/* Editor tools & volume */}
+        {/* Editor tools, audio port popover & volume */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={addCurrentMarker}
@@ -431,7 +681,20 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
           </button>
 
           <button
-            onClick={() => setLoop((v) => !v)}
+            onClick={() => setShowAudioMenu((v) => !v)}
+            title={signalTooltip}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] border transition-colors ${
+              showAudioMenu || settings.audioExclusive || settings.audioChannelMode !== 'stereo' || speed !== 1
+                ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
+                : 'border-white/10 opacity-75 hover:opacity-100'
+            }`}
+          >
+            <Headphones className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">端口</span>
+          </button>
+
+          <button
+            onClick={() => onLoopChange(!loop)}
             title="单曲循环"
             className={`p-1.5 rounded-md transition-colors ${
               loop ? 'bg-blue-500/20 text-blue-400' : 'opacity-60 hover:opacity-100 hover:bg-white/10'
@@ -440,19 +703,19 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
             <Repeat className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-1 pl-1">
-            <button onClick={() => setMuted((m) => !m)} className="opacity-70 hover:opacity-100">
+          <div className="flex items-center gap-1 pl-1" title={`音量: ${muted ? 0 : volume}%`}>
+            <button onClick={() => onMutedChange(!muted)} className="opacity-70 hover:opacity-100">
               {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
             <input
               type="range"
               min={0}
-              max={1}
-              step={0.02}
-              value={muted ? 0 : volume}
+              max={activeBackend === 'mpv' ? 200 : 100}
+              step={2}
+              value={muted ? 0 : Math.min(activeBackend === 'mpv' ? 200 : 100, volume)}
               onChange={(e) => {
-                setMuted(false);
-                setVolume(parseFloat(e.target.value));
+                onMutedChange(false);
+                onVolumeChange(parseInt(e.target.value, 10));
               }}
               className="w-16 accent-blue-500 cursor-pointer"
             />

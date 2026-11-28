@@ -94,8 +94,15 @@ export async function initDatabase(userDataPath: string): Promise<void> {
       duration REAL NOT NULL DEFAULT 0,
       bitrate INTEGER NOT NULL DEFAULT 0,
       sample_rate INTEGER NOT NULL DEFAULT 0,
+      bit_depth INTEGER NOT NULL DEFAULT 0,
+      channels INTEGER NOT NULL DEFAULT 0,
+      channel_layout TEXT NOT NULL DEFAULT '',
+      audio_codec TEXT NOT NULL DEFAULT '',
+      video_codec TEXT NOT NULL DEFAULT '',
       width INTEGER NOT NULL DEFAULT 0,
       height INTEGER NOT NULL DEFAULT 0,
+      fps REAL NOT NULL DEFAULT 0,
+      hdr_type TEXT NOT NULL DEFAULT '',
       bpm INTEGER NOT NULL DEFAULT 0,
       waveform_json TEXT,
       colors_json TEXT,
@@ -160,6 +167,13 @@ export async function initDatabase(userDataPath: string): Promise<void> {
   safeAddColumn('assets', 'is_deleted INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('assets', 'is_broken INTEGER NOT NULL DEFAULT 0');
   safeAddColumn('assets', 'last_viewed_at INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('assets', 'bit_depth INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('assets', 'channels INTEGER NOT NULL DEFAULT 0');
+  safeAddColumn('assets', "channel_layout TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('assets', "audio_codec TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('assets', "video_codec TEXT NOT NULL DEFAULT ''");
+  safeAddColumn('assets', 'fps REAL NOT NULL DEFAULT 0');
+  safeAddColumn('assets', "hdr_type TEXT NOT NULL DEFAULT ''");
   safeAddColumn('tags', 'is_starred INTEGER NOT NULL DEFAULT 0');
 
   // High-performance indexes for 30,000+ assets
@@ -638,8 +652,15 @@ export function upsertAsset(input: {
   duration: number;
   bitrate: number;
   sample_rate: number;
+  bit_depth?: number;
+  channels?: number;
+  channel_layout?: string;
+  audio_codec?: string;
+  video_codec?: string;
   width: number;
   height: number;
+  fps?: number;
+  hdr_type?: string;
   bpm?: number;
   rating?: number;
   notes?: string;
@@ -653,7 +674,15 @@ export function upsertAsset(input: {
   if (existing) {
     runStmt(
       `UPDATE assets SET name = ?, size = ?, hash = COALESCE(NULLIF(?, ''), hash),
-        duration = ?, bitrate = ?, sample_rate = ?, width = ?, height = ?,
+        duration = ?, bitrate = ?, sample_rate = ?,
+        bit_depth = COALESCE(NULLIF(?, 0), bit_depth),
+        channels = COALESCE(NULLIF(?, 0), channels),
+        channel_layout = COALESCE(NULLIF(?, ''), channel_layout),
+        audio_codec = COALESCE(NULLIF(?, ''), audio_codec),
+        video_codec = COALESCE(NULLIF(?, ''), video_codec),
+        width = ?, height = ?,
+        fps = COALESCE(NULLIF(?, 0), fps),
+        hdr_type = COALESCE(NULLIF(?, ''), hdr_type),
         bpm = COALESCE(NULLIF(?, 0), bpm),
         is_broken = COALESCE(?, is_broken),
         thumbnail_path = COALESCE(?, thumbnail_path),
@@ -668,8 +697,15 @@ export function upsertAsset(input: {
         input.duration,
         input.bitrate,
         input.sample_rate,
+        input.bit_depth || 0,
+        input.channels || 0,
+        input.channel_layout || '',
+        input.audio_codec || '',
+        input.video_codec || '',
         input.width,
         input.height,
+        input.fps || 0,
+        input.hdr_type || '',
         input.bpm || 0,
         input.is_broken ?? 0,
         input.thumbnail_path ?? null,
@@ -683,8 +719,8 @@ export function upsertAsset(input: {
   }
 
   runStmt(
-    `INSERT INTO assets (library_id, folder_id, path, name, ext, media_type, size, hash, duration, bitrate, sample_rate, width, height, bpm, rating, notes, is_broken, thumbnail_path, sprite_path, colors_json, mtime, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO assets (library_id, folder_id, path, name, ext, media_type, size, hash, duration, bitrate, sample_rate, bit_depth, channels, channel_layout, audio_codec, video_codec, width, height, fps, hdr_type, bpm, rating, notes, is_broken, thumbnail_path, sprite_path, colors_json, mtime, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.library_id,
       input.folder_id,
@@ -697,8 +733,15 @@ export function upsertAsset(input: {
       input.duration,
       input.bitrate,
       input.sample_rate,
+      input.bit_depth || 0,
+      input.channels || 0,
+      input.channel_layout || '',
+      input.audio_codec || '',
+      input.video_codec || '',
       input.width,
       input.height,
+      input.fps || 0,
+      input.hdr_type || '',
       input.bpm || 0,
       input.rating || 0,
       input.notes || '',
@@ -826,6 +869,19 @@ export function queryAssets(q: AssetQuery): Asset[] {
   } else if (q.durationRange === 'long') {
     where.push('a.duration > 180');
   }
+  if (q.qualityFilter && q.qualityFilter !== 'all') {
+    if (q.qualityFilter === 'hires') {
+      where.push("(a.sample_rate > 48000 OR a.bit_depth >= 24 OR LOWER(a.ext) IN ('dsf', 'dff'))");
+    } else if (q.qualityFilter === 'lossless') {
+      where.push(
+        "(LOWER(a.ext) IN ('flac', 'wav', 'aiff', 'aif', 'alac', 'ape', 'wv', 'dsf', 'dff') OR LOWER(a.audio_codec) IN ('flac', 'alac', 'ape', 'wavpack') OR LOWER(a.audio_codec) LIKE 'pcm_%' OR LOWER(a.audio_codec) LIKE 'dsd_%')"
+      );
+    } else if (q.qualityFilter === '4k') {
+      where.push('(a.width >= 3840 OR a.height >= 2160)');
+    } else if (q.qualityFilter === 'hdr') {
+      where.push("a.hdr_type != ''");
+    }
+  }
   if (q.aspectRatio && q.aspectRatio !== 'all') {
     if (q.aspectRatio === 'landscape') where.push('a.width > 0 AND a.height > 0 AND a.width > a.height');
     if (q.aspectRatio === 'portrait') where.push('a.width > 0 AND a.height > 0 AND a.height > a.width');
@@ -907,6 +963,20 @@ export function queryAssets(q: AssetQuery): Asset[] {
   return assets;
 }
 
+export function getAssetById(assetId: number): Asset | null {
+  const row = queryOne<Omit<Asset, 'tags' | 'folder_ids'>>(
+    `
+    SELECT a.*, f.display_name AS folder_name
+    FROM assets a
+    LEFT JOIN folders f ON f.id = a.folder_id
+    WHERE a.id = ?
+  `,
+    [assetId]
+  );
+  if (!row) return null;
+  return hydrateAssets([row])[0] || null;
+}
+
 export function updateAssetMeta(
   assetId: number,
   patch: {
@@ -921,6 +991,17 @@ export function updateAssetMeta(
     colors_json?: string;
     markers_json?: string;
     duration?: number;
+    bitrate?: number;
+    sample_rate?: number;
+    bit_depth?: number;
+    channels?: number;
+    channel_layout?: string;
+    audio_codec?: string;
+    video_codec?: string;
+    width?: number;
+    height?: number;
+    fps?: number;
+    hdr_type?: string;
     bpm?: number;
     last_viewed_at?: number;
   }

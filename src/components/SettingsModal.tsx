@@ -19,7 +19,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { AppSettings, Library, StorageInfo, ThemeId } from '../types';
+import type { AppSettings, AudioOutputDevice, Library, StorageInfo, ThemeId } from '../types';
 import { formatFileSize } from '../utils/format';
 
 type SettingsTab = 'general' | 'playback' | 'storage' | 'ai' | 'shortcuts';
@@ -29,6 +29,10 @@ interface SettingsModalProps {
   settings: AppSettings;
   theme: ThemeId;
   libraries: Library[];
+  mpvStatus?: { available: boolean; path: string | null };
+  mpvAudioDevices?: AudioOutputDevice[];
+  webAudioDevices?: AudioOutputDevice[];
+  onRefreshAudioDevices?: () => void;
   onClose: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -53,6 +57,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   theme,
   libraries,
+  mpvStatus,
+  mpvAudioDevices = [],
+  webAudioDevices = [],
+  onRefreshAudioDevices,
   onClose,
   onChangeTheme,
   onUpdateSettings,
@@ -164,7 +172,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="px-2.5 py-2 text-[10px] opacity-45">
-            FreeEagle v1.1.0
+            FreeEagle v1.2.0
             <br />
             ⌘, 打开设置
           </div>
@@ -374,6 +382,195 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="checkbox"
                       checked={settings.videoMutedDefault}
                       onChange={(e) => onUpdateSettings({ videoMutedDefault: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+                </section>
+
+                <section className="space-y-3 pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-[13px]">音频输出端口 &amp; Hi-Res 高解析直通 (mpv)</div>
+                      <div className="text-[11px] opacity-55">
+                        支持 &gt;48kHz (96kHz/192kHz/DSD) 无重采样源码直通外置声卡 / DAC
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                        mpvStatus?.available ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {mpvStatus?.available ? 'mpv 引擎已就绪' : '未检测到 mpv'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div>音频播放引擎策略</div>
+                      <div className="text-[11px] opacity-55">自动模式在 Hi-Res / 无损 / 独占时启用 mpv，其余极速秒开</div>
+                    </div>
+                    <select
+                      value={settings.audioEngine}
+                      onChange={(e) => onUpdateSettings({ audioEngine: e.target.value as AppSettings['audioEngine'] })}
+                      className="rounded-lg px-3 py-1.5 border border-white/10"
+                      style={{ backgroundColor: 'var(--bg-input)' }}
+                    >
+                      <option value="auto">智能切换（推荐：Hi-Res 用 mpv，普通用内置）</option>
+                      <option value="mpv">始终使用 mpv 发烧级引擎</option>
+                      <option value="html5">仅使用内置浏览器音频</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div>CoreAudio 音频输出端口（mpv 引擎）</div>
+                      <div className="text-[11px] opacity-55">指定独立声卡 / USB DAC / 监听音箱，不受系统混音限制</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <select
+                        value={settings.mpvAudioDevice}
+                        onChange={(e) => onUpdateSettings({ mpvAudioDevice: e.target.value })}
+                        className="rounded-lg px-3 py-1.5 border border-white/10 max-w-[230px]"
+                        style={{ backgroundColor: 'var(--bg-input)' }}
+                      >
+                        <option value="auto">自动选择（跟随系统默认）</option>
+                        {mpvAudioDevices
+                          .filter((d) => d.id !== 'auto')
+                          .map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.label}
+                            </option>
+                          ))}
+                      </select>
+                      {onRefreshAudioDevices && (
+                        <button
+                          onClick={onRefreshAudioDevices}
+                          title="刷新音频输出设备列表"
+                          className="p-2 rounded-lg bg-white/10 hover:bg-white/15"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div>内置浏览器音频输出端口</div>
+                      <div className="text-[11px] opacity-55">用于普通试听和内置视频灯箱的端口指定</div>
+                    </div>
+                    <select
+                      value={settings.webAudioDeviceId}
+                      onChange={(e) => onUpdateSettings({ webAudioDeviceId: e.target.value })}
+                      className="rounded-lg px-3 py-1.5 border border-white/10 max-w-[230px]"
+                      style={{ backgroundColor: 'var(--bg-input)' }}
+                    >
+                      <option value="">默认输出设备</option>
+                      {webAudioDevices.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>CoreAudio 独占模式（Bit-Perfect 源码直通）</div>
+                      <div className="text-[11px] opacity-55">
+                        开启后自动锁定外置 DAC 硬件采样率（如 96/192kHz），避开系统 SRC 劣化
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.audioExclusive}
+                      onChange={(e) => onUpdateSettings({ audioExclusive: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>启用 Soxr 极高品质重采样</div>
+                      <div className="text-[11px] opacity-55">当设备不支持源采样率时使用 28-bit 精度重采样</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.audioHighQualityResample}
+                      onChange={(e) => onUpdateSettings({ audioHighQualityResample: e.target.checked })}
+                      className="w-4 h-4 accent-blue-500"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div>声道输出监听模式</div>
+                      <div className="text-[11px] opacity-55">排查剪辑双声道麦克风或单边音频时非常实用</div>
+                    </div>
+                    <select
+                      value={settings.audioChannelMode}
+                      onChange={(e) =>
+                        onUpdateSettings({ audioChannelMode: e.target.value as AppSettings['audioChannelMode'] })
+                      }
+                      className="rounded-lg px-3 py-1.5 border border-white/10"
+                      style={{ backgroundColor: 'var(--bg-input)' }}
+                    >
+                      <option value="stereo">立体声 (Stereo)</option>
+                      <option value="left">仅左声道 (Left → 双耳)</option>
+                      <option value="right">仅右声道 (Right → 双耳)</option>
+                      <option value="mono">混合单声道 (Mono)</option>
+                    </select>
+                  </div>
+                </section>
+
+                <section className="space-y-3 pt-4 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="font-semibold text-[13px]">电影与高画质视频引擎（参考 PotPlayer）</div>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div>视频播放引擎策略</div>
+                      <div className="text-[11px] opacity-55">MKV / ProRes / HEVC / HDR 电影推荐使用 mpv 影院硬解</div>
+                    </div>
+                    <select
+                      value={settings.videoEngine}
+                      onChange={(e) => onUpdateSettings({ videoEngine: e.target.value as AppSettings['videoEngine'] })}
+                      className="rounded-lg px-3 py-1.5 border border-white/10"
+                      style={{ backgroundColor: 'var(--bg-input)' }}
+                    >
+                      <option value="auto">智能切换（普通短视频灯箱，电影自动 mpv）</option>
+                      <option value="mpv">始终使用 mpv 影院窗口</option>
+                      <option value="html5">始终使用内置灯箱预览</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div>GPU 渲染画质预设</div>
+                      <div className="text-[11px] opacity-55">基于 libplacebo (Metal) + VideoToolbox 硬件加速</div>
+                    </div>
+                    <select
+                      value={settings.videoQualityPreset}
+                      onChange={(e) =>
+                        onUpdateSettings({ videoQualityPreset: e.target.value as AppSettings['videoQualityPreset'] })
+                      }
+                      className="rounded-lg px-3 py-1.5 border border-white/10"
+                      style={{ backgroundColor: 'var(--bg-input)' }}
+                    >
+                      <option value="high">高画质锐化 + 去色带 (high-quality + deband)</option>
+                      <option value="balanced">均衡（gpu-next + VideoToolbox 硬解）</option>
+                      <option value="fast">极速硬解（低功耗）</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer py-1">
+                    <div>
+                      <div>HDR10 / HLG / Dolby Vision 实时色调映射</div>
+                      <div className="text-[11px] opacity-55">在普通 SDR 屏幕播放 HDR 电影时不发灰、不过曝</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.videoHdrToneMapping}
+                      onChange={(e) => onUpdateSettings({ videoHdrToneMapping: e.target.checked })}
                       className="w-4 h-4 accent-blue-500"
                     />
                   </label>
@@ -674,6 +871,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className={`w-3.5 h-3.5 ${storageInfo.ffprobePath ? 'text-emerald-400' : 'text-rose-400'}`} />
                       <span>ffprobe: {storageInfo.ffprobePath || '未检测到'}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className={`w-3.5 h-3.5 ${storageInfo.mpvPath ? 'text-emerald-400' : 'text-amber-400'}`} />
+                      <span>mpv: {storageInfo.mpvPath || '未检测到（brew install mpv 后可开启 >48kHz 独占与影院硬解）'}</span>
                     </div>
                   </section>
                 )}

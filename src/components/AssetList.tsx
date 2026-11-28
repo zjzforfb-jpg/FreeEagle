@@ -19,7 +19,14 @@ import {
   Video,
 } from 'lucide-react';
 import type { Asset, Folder, ScanProgress, Tag } from '../types';
-import { formatDuration, formatFileSize } from '../utils/format';
+import {
+  formatBitDepth,
+  formatDuration,
+  formatFileSize,
+  formatSampleRate,
+  isHiResAudio,
+  isLosslessAudio,
+} from '../utils/format';
 
 interface AssetListProps {
   assets: Asset[];
@@ -380,7 +387,7 @@ const GridCard = memo<CardItemProps>(
               </button>
             )}
 
-            {isBrokenAudio && (
+            {isBrokenAudio ? (
               <span
                 title="文件损坏或非有效音频"
                 className="absolute top-1.5 left-1.5 text-[9px] px-1.5 py-0.5 rounded bg-rose-600/85 text-white flex items-center gap-0.5"
@@ -388,7 +395,23 @@ const GridCard = memo<CardItemProps>(
                 <AlertTriangle className="w-2.5 h-2.5" />
                 损坏
               </span>
-            )}
+            ) : (asset.media_type === 'music' || asset.media_type === 'sfx') && isHiResAudio(asset) ? (
+              <span className="absolute top-1.5 left-1.5 text-[9px] px-1.5 py-0.5 rounded bg-amber-500/90 text-black font-bold">
+                Hi-Res
+              </span>
+            ) : (asset.media_type === 'music' || asset.media_type === 'sfx') && isLosslessAudio(asset) ? (
+              <span className="absolute top-1.5 left-1.5 text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/85 text-black font-semibold">
+                无损
+              </span>
+            ) : asset.media_type === 'video' && asset.hdr_type ? (
+              <span className="absolute top-1.5 left-1.5 text-[9px] px-1.5 py-0.5 rounded bg-purple-500/90 text-white font-semibold">
+                {asset.hdr_type}
+              </span>
+            ) : asset.media_type === 'video' && asset.width >= 3840 ? (
+              <span className="absolute top-1.5 left-1.5 text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/90 text-black font-bold">
+                4K
+              </span>
+            ) : null}
 
             <span className="absolute bottom-1.5 right-1.5 text-[10px] px-1.5 py-0.5 rounded bg-black/75 text-zinc-100 tabular-nums">
               {asset.media_type === 'image' || asset.media_type === 'pdf'
@@ -401,8 +424,14 @@ const GridCard = memo<CardItemProps>(
             {asset.name}
           </div>
           <div className="text-[10px] opacity-50 truncate mt-0.5">
-            {asset.notes ? `📝 ${asset.notes}` : asset.tags[0] ? `#${asset.tags[0].name}` : asset.folder_name} ·{' '}
-            {formatFileSize(asset.size)}
+            {asset.notes
+              ? `📝 ${asset.notes}`
+              : asset.sample_rate > 48000
+              ? `${formatSampleRate(asset.sample_rate)} ${formatBitDepth(asset.bit_depth)}`.trim()
+              : asset.tags[0]
+              ? `#${asset.tags[0].name}`
+              : asset.folder_name}{' '}
+            · {formatFileSize(asset.size)}
           </div>
         </div>
       </div>
@@ -897,12 +926,38 @@ export const AssetList: React.FC<AssetListProps> = ({
                       {isBrokenAudio && (
                         <span className="shrink-0 text-[9px] px-1 rounded bg-rose-500/20 text-rose-400">无效文件</span>
                       )}
+                      {!isBrokenAudio && (asset.media_type === 'music' || asset.media_type === 'sfx') && isHiResAudio(asset) && (
+                        <span className="shrink-0 text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">
+                          Hi-Res
+                        </span>
+                      )}
+                      {!isBrokenAudio &&
+                        (asset.media_type === 'music' || asset.media_type === 'sfx') &&
+                        !isHiResAudio(asset) &&
+                        isLosslessAudio(asset) && (
+                          <span className="shrink-0 text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                            无损
+                          </span>
+                        )}
+                      {asset.media_type === 'video' && asset.hdr_type && (
+                        <span className="shrink-0 text-[9px] px-1 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                          {asset.hdr_type}
+                        </span>
+                      )}
+                      {asset.media_type === 'video' && asset.width >= 3840 && (
+                        <span className="shrink-0 text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                          4K
+                        </span>
+                      )}
                     </div>
                     <div className="text-[10px] opacity-50 truncate">
-                      {asset.ext.toUpperCase()}
+                      {asset.audio_codec || asset.video_codec || asset.ext.toUpperCase()}
+                      {asset.bit_depth ? ` · ${formatBitDepth(asset.bit_depth)}` : ''}
+                      {asset.sample_rate ? ` · ${formatSampleRate(asset.sample_rate)}` : ''}
                       {asset.bitrate ? ` · ${asset.bitrate}kbps` : ''}
                       {asset.bpm ? ` · ${asset.bpm} BPM` : ''}
                       {asset.width ? ` · ${asset.width}×${asset.height}` : ''}
+                      {asset.fps ? ` · ${asset.fps}fps` : ''}
                     </div>
                   </div>
 

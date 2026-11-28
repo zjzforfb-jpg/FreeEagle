@@ -12,6 +12,15 @@ export interface AppSettings {
   videoAutoPlay: boolean;
   videoMutedDefault: boolean;
   sfxMaxDuration: number; // seconds threshold for short audio -> sfx
+  audioEngine: 'auto' | 'mpv' | 'html5';
+  webAudioDeviceId: string;
+  mpvAudioDevice: string;
+  audioExclusive: boolean;
+  audioHighQualityResample: boolean;
+  audioChannelMode: 'stereo' | 'left' | 'right' | 'mono';
+  videoEngine: 'auto' | 'mpv' | 'html5';
+  videoQualityPreset: 'high' | 'balanced' | 'fast';
+  videoHdrToneMapping: boolean;
   customTaxonomy?: Record<string, Record<string, string[]>>;
   audioReclassifiedV1?: boolean;
 }
@@ -27,6 +36,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   videoAutoPlay: true,
   videoMutedDefault: false,
   sfxMaxDuration: 20,
+  audioEngine: 'auto',
+  webAudioDeviceId: '',
+  mpvAudioDevice: 'auto',
+  audioExclusive: false,
+  audioHighQualityResample: true,
+  audioChannelMode: 'stereo',
+  videoEngine: 'auto',
+  videoQualityPreset: 'high',
+  videoHdrToneMapping: true,
   audioReclassifiedV1: false,
 };
 

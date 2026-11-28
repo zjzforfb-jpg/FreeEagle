@@ -21,15 +21,18 @@ import type {
   Asset,
   AssetMarker,
   AssetQuery,
+  AudioOutputDevice,
   Folder,
   Library,
   MediaType,
+  MpvAudioState,
   ScanProgress,
   SmartFolder,
   SmartFolderRules,
   Tag,
   ThemeId,
 } from './types';
+import { applyMediaSinkId, isCinemaVideo, isHiResAudio, isLosslessAudio } from './utils/format';
 
 const EMPTY_STATS: AppStats = {
   totalAssets: 0,
@@ -58,6 +61,15 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   videoAutoPlay: true,
   videoMutedDefault: false,
   sfxMaxDuration: 20,
+  audioEngine: 'auto',
+  webAudioDeviceId: '',
+  mpvAudioDevice: 'auto',
+  audioExclusive: false,
+  audioHighQualityResample: true,
+  audioChannelMode: 'stereo',
+  videoEngine: 'auto',
+  videoQualityPreset: 'high',
+  videoHdrToneMapping: true,
 };
 
 export const App: React.FC = () => {
@@ -83,6 +95,7 @@ export const App: React.FC = () => {
   const [extFilter, setExtFilter] = useState('all');
   const [colorHex, setColorHex] = useState('');
   const [aspectRatio, setAspectRatio] = useState<NonNullable<AssetQuery['aspectRatio']>>('all');
+  const [qualityFilter, setQualityFilter] = useState<NonNullable<AssetQuery['qualityFilter']>>('all');
   const [durationRange, setDurationRange] = useState<NonNullable<AssetQuery['durationRange']>>('all');
   const [minRating, setMinRating] = useState(0);
   const [sortBy, setSortBy] = useState<NonNullable<AssetQuery['sortBy']>>('name');
@@ -96,6 +109,15 @@ export const App: React.FC = () => {
   const [playingAssetId, setPlayingAssetId] = useState<number | null>(null);
   const [playingAssetObj, setPlayingAssetObj] = useState<Asset | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [activeAudioBackend, setActiveAudioBackend] = useState<'html5' | 'mpv'>('html5');
+  const [mpvStatus, setMpvStatus] = useState<{ available: boolean; path: string | null }>({ available: false, path: null });
+  const [mpvAudioDevices, setMpvAudioDevices] = useState<AudioOutputDevice[]>([]);
+  const [webAudioDevices, setWebAudioDevices] = useState<AudioOutputDevice[]>([]);
+  const [mpvState, setMpvState] = useState<MpvAudioState | null>(null);
+  const [audioVolume, setAudioVolume] = useState(85);
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [audioLoop, setAudioLoop] = useState(false);
+  const [audioSpeed, setAudioSpeed] = useState(1);
   const [chorusPreview, setChorusPreview] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [showSidebar, setShowSidebar] = useState(true);
@@ -118,6 +140,8 @@ export const App: React.FC = () => {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const probedIdsRef = useRef<Set<number>>(new Set());
+  const mpvEndedGuardRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -129,20 +153,70 @@ export const App: React.FC = () => {
     localStorage.setItem('fe-theme', theme);
   }, [theme]);
 
+  const refreshAudioDevices = useCallback(async () => {
+    try {
+      const [status, mpvDevs] = await Promise.all([
+        window.eagle.getMpvStatus(),
+        window.eagle.listMpvAudioDevices(),
+      ]);
+      setMpvStatus(status);
+      setMpvAudioDevices(mpvDevs);
+    } catch {
+      // ignore
+    }
+    try {
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const outs = list
+          .filter((d) => d.kind === 'audiooutput')
+          .map((d, idx) => ({
+            id: d.deviceId,
+            label: d.label || `音频输出端口 ${idx + 1}`,
+          }));
+        setWebAudioDevices(outs);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     window.eagle.getSettings().then((s) => {
       if (s) {
-        setSettings(s);
+        setSettings({ ...DEFAULT_APP_SETTINGS, ...s });
         setViewMode(s.defaultViewMode);
         setCardSize(s.defaultCardSize);
       }
     });
-  }, []);
+    refreshAudioDevices();
+  }, [refreshAudioDevices]);
 
-  const handleUpdateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    const next = await window.eagle.saveSettings(patch);
-    setSettings(next);
-  }, []);
+  useEffect(() => {
+    if (audioRef.current && settings.webAudioDeviceId) {
+      applyMediaSinkId(audioRef.current, settings.webAudioDeviceId);
+    }
+  }, [settings.webAudioDeviceId]);
+
+  const handleUpdateSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      const next = await window.eagle.saveSettings(patch);
+      setSettings(next);
+      if (
+        patch.mpvAudioDevice !== undefined ||
+        patch.audioExclusive !== undefined ||
+        patch.audioHighQualityResample !== undefined
+      ) {
+        window.eagle.mpvAudioReconfigure(next.mpvAudioDevice, next.audioExclusive, next.audioHighQualityResample);
+      }
+      if (patch.audioChannelMode !== undefined) {
+        window.eagle.mpvAudioSetChannelMode(patch.audioChannelMode);
+      }
+      if (patch.webAudioDeviceId !== undefined && audioRef.current) {
+        applyMediaSinkId(audioRef.current, patch.webAudioDeviceId);
+      }
+    },
+    []
+  );
 
   const loadSidebarData = useCallback(async () => {
     const [libs, flds, sfs, tgs, exts, st] = await Promise.all([
@@ -181,6 +255,7 @@ export const App: React.FC = () => {
       ext: extFilter,
       colorHex,
       aspectRatio,
+      qualityFilter,
       durationRange,
       minRating,
       sortBy,
@@ -219,6 +294,7 @@ export const App: React.FC = () => {
     extFilter,
     colorHex,
     aspectRatio,
+    qualityFilter,
     durationRange,
     minRating,
     sortBy,
@@ -279,21 +355,92 @@ export const App: React.FC = () => {
     window.eagle.updateAsset(assetId, { last_viewed_at: Date.now() });
   }, []);
 
+  const reprobeAssetMeta = useCallback(async (assetId: number, notify = false) => {
+    const meta = await window.eagle.probeAssetMeta(assetId);
+    if (!meta) return;
+    const patchMeta = (a: Asset): Asset =>
+      a.id === assetId
+        ? {
+            ...a,
+            duration: meta.duration > 0 ? meta.duration : a.duration,
+            bitrate: meta.bitrate > 0 ? meta.bitrate : a.bitrate,
+            sample_rate: meta.sample_rate > 0 ? meta.sample_rate : a.sample_rate,
+            bit_depth: meta.bit_depth,
+            channels: meta.channels,
+            channel_layout: meta.channel_layout,
+            audio_codec: meta.audio_codec,
+            video_codec: meta.video_codec,
+            width: meta.width > 0 ? meta.width : a.width,
+            height: meta.height > 0 ? meta.height : a.height,
+            fps: meta.fps,
+            hdr_type: meta.hdr_type,
+          }
+        : a;
+    setAssets((prev) => prev.map(patchMeta));
+    setPlayingAssetObj((prev) => (prev ? patchMeta(prev) : prev));
+    if (notify) showToast('已更新深度媒体规格参数');
+  }, [showToast]);
+
+  // Auto on-demand probe for selected/playing assets missing detailed codec/bit-depth metadata
+  useEffect(() => {
+    const target = playingAsset || primarySelectedAsset;
+    if (!target) return;
+    if (target.media_type === 'image' || target.media_type === 'pdf') return;
+    const needsAudioProbe =
+      (target.media_type === 'music' || target.media_type === 'sfx') && !target.audio_codec && !target.sample_rate;
+    const needsVideoProbe = target.media_type === 'video' && !target.video_codec;
+    if ((needsAudioProbe || needsVideoProbe) && !probedIdsRef.current.has(target.id)) {
+      probedIdsRef.current.add(target.id);
+      reprobeAssetMeta(target.id, false);
+    }
+  }, [playingAsset?.id, primarySelectedAsset?.id, reprobeAssetMeta]);
+
   const pauseAudio = useCallback(() => {
     const audio = audioRef.current;
     if (audio && !audio.paused) {
       audio.pause();
     }
+    window.eagle.mpvAudioStop().catch(() => {});
     setIsPlaying(false);
   }, []);
+
+  const openMpvCinema = useCallback(
+    async (asset: Asset) => {
+      pauseAudio();
+      setLightboxAssetId(null);
+      markViewed(asset.id);
+      try {
+        await window.eagle.mpvVideoOpen(asset.path, asset.name, {
+          qualityPreset: settings.videoQualityPreset,
+          hdrToneMapping: settings.videoHdrToneMapping,
+          audioDevice: settings.mpvAudioDevice,
+          exclusive: settings.audioExclusive,
+          muted: settings.videoMutedDefault,
+          volume: audioVolume,
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '启动 mpv 影院窗口失败');
+      }
+    },
+    [pauseAudio, markViewed, settings, audioVolume, showToast]
+  );
 
   const openLightbox = useCallback(
     (asset: Asset) => {
       pauseAudio();
       markViewed(asset.id);
+      if (
+        asset.media_type === 'video' &&
+        mpvStatus.available &&
+        (settings.videoEngine === 'mpv' || (settings.videoEngine === 'auto' && isCinemaVideo(asset)))
+      ) {
+        openMpvCinema(asset);
+        return;
+      }
+      window.eagle.mpvVideoClose().catch(() => {});
       setLightboxAssetId(asset.id);
     },
-    [pauseAudio, markViewed]
+    [pauseAudio, markViewed, mpvStatus.available, settings.videoEngine, openMpvCinema]
   );
 
   const handleSelectAsset = useCallback(
@@ -322,6 +469,53 @@ export const App: React.FC = () => {
     [assets, lastSelectedId]
   );
 
+  const computeStartTime = useCallback(
+    (asset: Asset): number => {
+      if (!chorusPreview || asset.duration <= 15) return 0;
+      let ratio = settings.chorusMode === '20' ? 0.2 : settings.chorusMode === '30' ? 0.3 : settings.chorusMode === '40' ? 0.4 : 0.3;
+      if (settings.chorusMode === 'auto' && asset.waveform_json) {
+        try {
+          const peaks: number[] = JSON.parse(asset.waveform_json);
+          if (peaks.length >= 20) {
+            const sIdx = Math.floor(peaks.length * 0.18);
+            const eIdx = Math.floor(peaks.length * 0.8);
+            let bestIdx = Math.floor(peaks.length * 0.3);
+            let bestEnergy = -1;
+            for (let i = sIdx; i < eIdx - 4; i++) {
+              const energy = peaks[i] + peaks[i + 1] + peaks[i + 2] + peaks[i + 3];
+              if (energy > bestEnergy) {
+                bestEnergy = energy;
+                bestIdx = i;
+              }
+            }
+            ratio = bestIdx / peaks.length;
+          }
+        } catch {
+          // fallback 0.3
+        }
+      }
+      return asset.duration * ratio;
+    },
+    [chorusPreview, settings.chorusMode]
+  );
+
+  const shouldUseMpvAudio = useCallback(
+    (asset: Asset): boolean => {
+      if (!mpvStatus.available) return false;
+      if (settings.audioEngine === 'html5') return false;
+      if (settings.audioEngine === 'mpv') return true;
+      return (
+        settings.audioExclusive ||
+        settings.mpvAudioDevice !== 'auto' ||
+        settings.audioChannelMode !== 'stereo' ||
+        audioVolume > 100 ||
+        isHiResAudio(asset) ||
+        isLosslessAudio(asset)
+      );
+    },
+    [mpvStatus.available, settings.audioEngine, settings.audioExclusive, settings.mpvAudioDevice, settings.audioChannelMode, audioVolume]
+  );
+
   const playAsset = useCallback(
     (asset: Asset) => {
       markViewed(asset.id);
@@ -329,33 +523,86 @@ export const App: React.FC = () => {
         openLightbox(asset);
         return;
       }
-      // Ensure any playing lightbox video is closed before playing music/sfx
+      // Strict A/V mutual exclusion
       setLightboxAssetId(null);
-      const audio = audioRef.current;
-      if (!audio) return;
+      window.eagle.mpvVideoClose().catch(() => {});
+
+      const useMpv = shouldUseMpvAudio(asset);
 
       if (playingAssetId === asset.id) {
-        if (audio.paused) {
-          audio.play().catch(() => {});
-          setIsPlaying(true);
-        } else {
-          audio.pause();
-          setIsPlaying(false);
+        if (useMpv && activeAudioBackend === 'mpv') {
+          const nextPaused = isPlaying;
+          window.eagle.mpvAudioSetPaused(nextPaused).catch(() => {});
+          setIsPlaying(!nextPaused);
+          return;
         }
-        return;
+        const audio = audioRef.current;
+        if (audio && activeAudioBackend === 'html5') {
+          if (audio.paused) {
+            audio.play().catch(() => {});
+            setIsPlaying(true);
+          } else {
+            audio.pause();
+            setIsPlaying(false);
+          }
+          return;
+        }
       }
 
       setSelectedIds(new Set([asset.id]));
       setLastSelectedId(asset.id);
       setPlayingAssetId(asset.id);
       setPlayingAssetObj(asset);
-      audio.src = window.eagle.mediaUrl(asset.path);
-      audio.play().then(
-        () => setIsPlaying(true),
-        () => setIsPlaying(false)
-      );
+      mpvEndedGuardRef.current = null;
+
+      if (useMpv) {
+        if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+        setActiveAudioBackend('mpv');
+        setIsPlaying(true);
+        const startTime = computeStartTime(asset);
+        window.eagle
+          .mpvAudioPlay(asset.id, asset.path, {
+            startTime,
+            volume: audioVolume,
+            muted: audioMuted,
+            loop: audioLoop || settings.onTrackEnded === 'loop',
+            speed: audioSpeed,
+            channelMode: settings.audioChannelMode,
+            audioDevice: settings.mpvAudioDevice,
+            exclusive: settings.audioExclusive,
+            highQualityResample: settings.audioHighQualityResample,
+          })
+          .catch(() => {
+            setIsPlaying(false);
+            showToast(`mpv 播放「${asset.name}」失败，请检查文件或音频设备`);
+          });
+      } else {
+        window.eagle.mpvAudioStop().catch(() => {});
+        setActiveAudioBackend('html5');
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.src = window.eagle.mediaUrl(asset.path);
+        audio.play().then(
+          () => setIsPlaying(true),
+          () => setIsPlaying(false)
+        );
+      }
     },
-    [playingAssetId, markViewed, openLightbox]
+    [
+      playingAssetId,
+      activeAudioBackend,
+      isPlaying,
+      markViewed,
+      openLightbox,
+      shouldUseMpvAudio,
+      computeStartTime,
+      audioVolume,
+      audioMuted,
+      audioLoop,
+      audioSpeed,
+      settings,
+      showToast,
+    ]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -367,21 +614,32 @@ export const App: React.FC = () => {
       }
       return;
     }
-    const audio = audioRef.current;
-    if (!audio) return;
     if (!playingAsset && assets.length > 0) {
       playAsset(assets[0]);
       return;
     }
+    if (activeAudioBackend === 'mpv' && playingAsset) {
+      if (!mpvState?.active || mpvState.assetId !== playingAsset.id) {
+        playAsset(playingAsset);
+        return;
+      }
+      const nextPaused = isPlaying;
+      window.eagle.mpvAudioSetPaused(nextPaused).catch(() => {});
+      setIsPlaying(!nextPaused);
+      return;
+    }
+    const audio = audioRef.current;
+    if (!audio) return;
     if (audio.paused) {
       setLightboxAssetId(null);
+      window.eagle.mpvVideoClose().catch(() => {});
       audio.play().catch(() => {});
       setIsPlaying(true);
     } else {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [primarySelectedAsset, lightboxAssetId, openLightbox, playingAsset, assets, playAsset]);
+  }, [primarySelectedAsset, lightboxAssetId, openLightbox, playingAsset, assets, playAsset, activeAudioBackend, mpvState, isPlaying]);
 
   const stepTrack = useCallback(
     (delta: number, autoPlay = true) => {
@@ -403,6 +661,25 @@ export const App: React.FC = () => {
     },
     [assets, lightboxAssetId, playingAssetId, lastSelectedId, playAsset, markViewed]
   );
+
+  // Listen to mpv headless audio engine events
+  useEffect(() => {
+    return window.eagle.onMpvAudioState((s) => {
+      setMpvState(s);
+      if (activeAudioBackend === 'mpv' && s.assetId && s.assetId === playingAssetId) {
+        setIsPlaying(!s.paused && s.active);
+        if (s.ended && mpvEndedGuardRef.current !== s.assetId) {
+          mpvEndedGuardRef.current = s.assetId;
+          if (audioLoop || settings.onTrackEnded === 'loop') return;
+          if (settings.onTrackEnded === 'stop') {
+            setIsPlaying(false);
+          } else {
+            stepTrack(1, true);
+          }
+        }
+      }
+    });
+  }, [activeAudioBackend, playingAssetId, audioLoop, settings.onTrackEnded, stepTrack]);
 
   const handleUpdateNotes = useCallback(async (assetId: number, notes: string) => {
     await window.eagle.updateAsset(assetId, { notes });
@@ -577,15 +854,23 @@ export const App: React.FC = () => {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         stepTrack(-1, settings.autoPlayOnStep);
-      } else if (e.key === 'ArrowRight' && audioRef.current && !lightboxAssetId) {
+      } else if (e.key === 'ArrowRight' && !lightboxAssetId) {
         e.preventDefault();
-        audioRef.current.currentTime = Math.min(
-          audioRef.current.duration || 0,
-          audioRef.current.currentTime + settings.seekStepSeconds
-        );
-      } else if (e.key === 'ArrowLeft' && audioRef.current && !lightboxAssetId) {
+        if (activeAudioBackend === 'mpv' && mpvState) {
+          window.eagle.mpvAudioSeek(Math.min(mpvState.duration || 99999, (mpvState.currentTime || 0) + settings.seekStepSeconds));
+        } else if (audioRef.current) {
+          audioRef.current.currentTime = Math.min(
+            audioRef.current.duration || 0,
+            audioRef.current.currentTime + settings.seekStepSeconds
+          );
+        }
+      } else if (e.key === 'ArrowLeft' && !lightboxAssetId) {
         e.preventDefault();
-        audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - settings.seekStepSeconds);
+        if (activeAudioBackend === 'mpv' && mpvState) {
+          window.eagle.mpvAudioSeek(Math.max(0, (mpvState.currentTime || 0) - settings.seekStepSeconds));
+        } else if (audioRef.current) {
+          audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - settings.seekStepSeconds);
+        }
       } else if (e.key >= '1' && e.key <= '5' && primarySelectedAsset) {
         handleRateAsset(primarySelectedAsset, Number(e.key));
       } else if (e.key.toLowerCase() === 'f' && primarySelectedAsset) {
@@ -608,6 +893,8 @@ export const App: React.FC = () => {
     settingsOpen,
     settings.autoPlayOnStep,
     settings.seekStepSeconds,
+    activeAudioBackend,
+    mpvState,
     smartFolderModal.open,
     lightboxAssetId,
     handleTogglePlay,
@@ -625,7 +912,8 @@ export const App: React.FC = () => {
     excludeTagIds.length +
     (extFilter !== 'all' ? 1 : 0) +
     (colorHex ? 1 : 0) +
-    (aspectRatio !== 'all' ? 1 : 0);
+    (aspectRatio !== 'all' ? 1 : 0) +
+    (qualityFilter !== 'all' ? 1 : 0);
 
   const headerTitle = useMemo(() => {
     if (activeNav.type === 'all') return '全部素材';
@@ -764,6 +1052,7 @@ export const App: React.FC = () => {
               ext={extFilter}
               colorHex={colorHex}
               aspectRatio={aspectRatio}
+              qualityFilter={qualityFilter}
               onToggleTagId={(id, exclude) => {
                 if (exclude) {
                   setSelectedTagIds((p) => p.filter((x) => x !== id));
@@ -777,12 +1066,14 @@ export const App: React.FC = () => {
               onExtChange={setExtFilter}
               onColorHexChange={setColorHex}
               onAspectRatioChange={setAspectRatio}
+              onQualityFilterChange={setQualityFilter}
               onReset={() => {
                 setSelectedTagIds([]);
                 setExcludeTagIds([]);
                 setExtFilter('all');
                 setColorHex('');
                 setAspectRatio('all');
+                setQualityFilter('all');
                 setDurationRange('all');
                 setMinRating(0);
               }}
@@ -845,7 +1136,10 @@ export const App: React.FC = () => {
             asset={primarySelectedAsset}
             allTags={tags}
             folders={folders}
-            getCurrentPlaybackTime={() => audioRef.current?.currentTime || 0}
+            mpvAvailable={mpvStatus.available}
+            getCurrentPlaybackTime={() =>
+              activeAudioBackend === 'mpv' && mpvState ? mpvState.currentTime || 0 : audioRef.current?.currentTime || 0
+            }
             onRate={handleRateAsset}
             onToggleFavorite={handleToggleFavorite}
             onAddTag={handleAddTag}
@@ -862,6 +1156,8 @@ export const App: React.FC = () => {
               showToast('已加入目标文件夹');
             }}
             onOpenLightbox={openLightbox}
+            onOpenMpvCinema={openMpvCinema}
+            onReprobeMeta={(id) => reprobeAssetMeta(id, true)}
             onToast={showToast}
           />
         )}
@@ -875,10 +1171,53 @@ export const App: React.FC = () => {
         onPrev={() => stepTrack(-1, true)}
         onStop={() => setIsPlaying(false)}
         audioRef={audioRef}
+        activeBackend={activeAudioBackend}
+        mpvState={mpvState}
+        mpvAvailable={mpvStatus.available}
+        mpvAudioDevices={mpvAudioDevices}
+        webAudioDevices={webAudioDevices}
+        settings={settings}
+        volume={audioVolume}
+        muted={audioMuted}
+        loop={audioLoop}
+        speed={audioSpeed}
         chorusPreview={chorusPreview}
         chorusMode={settings.chorusMode}
         onTrackEnded={settings.onTrackEnded}
         onToggleChorusPreview={() => setChorusPreview((v) => !v)}
+        onSeek={(sec) => {
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSeek(sec).catch(() => {});
+          } else if (audioRef.current) {
+            audioRef.current.currentTime = sec;
+          }
+        }}
+        onVolumeChange={(vol) => {
+          setAudioVolume(vol);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetVolume(vol).catch(() => {});
+          }
+        }}
+        onMutedChange={(m) => {
+          setAudioMuted(m);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetMuted(m).catch(() => {});
+          }
+        }}
+        onLoopChange={(l) => {
+          setAudioLoop(l);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetLoop(l).catch(() => {});
+          }
+        }}
+        onSpeedChange={(sp) => {
+          setAudioSpeed(sp);
+          if (activeAudioBackend === 'mpv') {
+            window.eagle.mpvAudioSetSpeed(sp).catch(() => {});
+          }
+        }}
+        onUpdateSettings={handleUpdateSettings}
+        onRefreshAudioDevices={refreshAudioDevices}
         onWaveformComputed={async (assetId, peaksJson, duration) => {
           await window.eagle.updateAsset(assetId, {
             waveform_json: peaksJson,
@@ -925,6 +1264,17 @@ export const App: React.FC = () => {
           >
             播放 / 预览
           </button>
+          {contextMenu.asset.media_type === 'video' && mpvStatus.available && (
+            <button
+              onClick={() => {
+                openMpvCinema(contextMenu.asset);
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-purple-600/30 text-purple-300"
+            >
+              用 mpv 影院硬解播放
+            </button>
+          )}
           <button
             onClick={() => {
               setQuickTagOpen(true);
@@ -1060,6 +1410,9 @@ export const App: React.FC = () => {
         asset={lightboxAsset}
         videoAutoPlay={settings.videoAutoPlay}
         videoMutedDefault={settings.videoMutedDefault}
+        webAudioDeviceId={settings.webAudioDeviceId}
+        mpvAvailable={mpvStatus.available}
+        onOpenMpvCinema={openMpvCinema}
         onClose={() => setLightboxAssetId(null)}
         onPrev={() => stepTrack(-1, true)}
         onNext={() => stepTrack(1, true)}
@@ -1071,6 +1424,10 @@ export const App: React.FC = () => {
         settings={settings}
         theme={theme}
         libraries={libraries}
+        mpvStatus={mpvStatus}
+        mpvAudioDevices={mpvAudioDevices}
+        webAudioDevices={webAudioDevices}
+        onRefreshAudioDevices={refreshAudioDevices}
         onClose={() => setSettingsOpen(false)}
         onChangeTheme={setTheme}
         onUpdateSettings={handleUpdateSettings}

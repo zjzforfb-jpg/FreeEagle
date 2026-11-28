@@ -1,15 +1,17 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import {
   attachTagToAsset,
   detectBrokenReason,
+  getAssetById,
   getFolderById,
   getOrCreateTag,
   markFolderScanned,
   saveDatabaseImmediate,
+  updateAssetMeta,
   upsertAsset,
   upsertFolder,
 } from './db';
@@ -17,8 +19,40 @@ import { Folder, MediaType, ScanProgress } from './types';
 
 const execFileAsync = promisify(execFile);
 
-const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.m4a', '.aac', '.ogg', '.aiff', '.wma']);
-const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v']);
+const AUDIO_EXTS = new Set([
+  '.mp3',
+  '.wav',
+  '.flac',
+  '.m4a',
+  '.aac',
+  '.ogg',
+  '.aiff',
+  '.aif',
+  '.wma',
+  '.dsf',
+  '.dff',
+  '.alac',
+  '.ape',
+  '.wv',
+  '.mka',
+  '.opus',
+]);
+const VIDEO_EXTS = new Set([
+  '.mp4',
+  '.mov',
+  '.mkv',
+  '.avi',
+  '.webm',
+  '.m4v',
+  '.ts',
+  '.m2ts',
+  '.flv',
+  '.rmvb',
+  '.mpg',
+  '.mpeg',
+  '.wmv',
+  '.3gp',
+]);
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.svg', '.tiff']);
 const PDF_EXTS = new Set(['.pdf']);
 
@@ -189,37 +223,224 @@ function getBin(paths: string[], cache: 'ffprobe' | 'ffmpeg'): string | null {
   return found;
 }
 
-async function probeMediaMeta(filePath: string): Promise<{
+export interface ProbedMediaMeta {
   duration: number;
   bitrate: number;
   sample_rate: number;
+  bit_depth: number;
+  channels: number;
+  channel_layout: string;
+  audio_codec: string;
+  video_codec: string;
   width: number;
   height: number;
-}> {
+  fps: number;
+  hdr_type: string;
+}
+
+const EMPTY_META: ProbedMediaMeta = {
+  duration: 0,
+  bitrate: 0,
+  sample_rate: 0,
+  bit_depth: 0,
+  channels: 0,
+  channel_layout: '',
+  audio_codec: '',
+  video_codec: '',
+  width: 0,
+  height: 0,
+  fps: 0,
+  hdr_type: '',
+};
+
+function parseBitDepth(audioStream?: Record<string, unknown>): number {
+  if (!audioStream) return 0;
+  const raw = parseInt(String(audioStream.bits_per_raw_sample || audioStream.bits_per_sample || '0'), 10);
+  if (raw > 0) return raw;
+  const fmt = String(audioStream.sample_fmt || '').toLowerCase();
+  if (fmt.startsWith('s16') || fmt.startsWith('u8')) return fmt.startsWith('u8') ? 8 : 16;
+  if (fmt.startsWith('s24')) return 24;
+  if (fmt.startsWith('s32') || fmt.startsWith('flt')) return 32;
+  if (fmt.startsWith('dbl')) return 64;
+  const codec = String(audioStream.codec_name || '').toLowerCase();
+  if (codec.startsWith('dsd_')) return 1;
+  if (codec.includes('s24')) return 24;
+  if (codec.includes('s16')) return 16;
+  if (codec.includes('s32') || codec.includes('f32')) return 32;
+  return 0;
+}
+
+function parseFps(videoStream?: Record<string, unknown>): number {
+  if (!videoStream) return 0;
+  const raw = String(videoStream.avg_frame_rate || videoStream.r_frame_rate || '');
+  const parts = raw.split('/');
+  if (parts.length === 2) {
+    const num = parseFloat(parts[0]);
+    const den = parseFloat(parts[1]);
+    if (den > 0 && num > 0) {
+      const val = Number((num / den).toFixed(2));
+      if (val > 0 && val <= 240) return val;
+    }
+  }
+  const f = parseFloat(raw);
+  return Number.isFinite(f) && f > 0 && f <= 240 ? Number(f.toFixed(2)) : 0;
+}
+
+function parseHdrType(videoStream?: Record<string, unknown>): string {
+  if (!videoStream) return '';
+  const sideData = Array.isArray(videoStream.side_data_list)
+    ? (videoStream.side_data_list as Array<Record<string, unknown>>)
+    : [];
+  for (const sd of sideData) {
+    const t = String(sd.side_data_type || '').toLowerCase();
+    if (t.includes('dolby vision') || t.includes('dovi')) return 'Dolby Vision';
+  }
+  const transfer = String(videoStream.color_transfer || '').toLowerCase();
+  if (transfer === 'smpte2084') return 'HDR10';
+  if (transfer === 'arib-std-b67') return 'HLG';
+  return '';
+}
+
+export async function probeMediaMeta(filePath: string): Promise<ProbedMediaMeta> {
   const ffprobe = getBin(FFPROBE_PATHS, 'ffprobe');
-  if (!ffprobe) return { duration: 0, bitrate: 0, sample_rate: 0, width: 0, height: 0 };
+  if (!ffprobe) return { ...EMPTY_META };
   try {
     const { stdout } = await execFileAsync(
       ffprobe,
       ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-      { timeout: 6000 }
+      { timeout: 8000 }
     );
     const data = JSON.parse(stdout);
     const format = data.format || {};
     const streams: Array<Record<string, unknown>> = data.streams || [];
     const audioStream = streams.find((s) => s.codec_type === 'audio');
-    const videoStream = streams.find((s) => s.codec_type === 'video');
+    const videoStream = streams.find((s) => s.codec_type === 'video' && Number(s.width || 0) > 0);
+
+    const rawBitrate =
+      !videoStream && audioStream?.bit_rate
+        ? parseInt(String(audioStream.bit_rate), 10)
+        : parseInt(String(format.bit_rate || '0'), 10);
 
     return {
       duration: parseFloat(format.duration || '0') || 0,
-      bitrate: Math.round((parseInt(format.bit_rate || '0', 10) || 0) / 1000),
+      bitrate: Math.round((rawBitrate || 0) / 1000),
       sample_rate: parseInt(String(audioStream?.sample_rate || '0'), 10) || 0,
+      bit_depth: parseBitDepth(audioStream),
+      channels: Number(audioStream?.channels || 0),
+      channel_layout: String(audioStream?.channel_layout || ''),
+      audio_codec: String(audioStream?.codec_name || '').toUpperCase(),
+      video_codec: String(videoStream?.codec_name || '').toUpperCase(),
       width: Number(videoStream?.width || 0),
       height: Number(videoStream?.height || 0),
+      fps: parseFps(videoStream),
+      hdr_type: parseHdrType(videoStream),
     };
   } catch {
-    return { duration: 0, bitrate: 0, sample_rate: 0, width: 0, height: 0 };
+    return { ...EMPTY_META };
   }
+}
+
+export async function probeAndSaveAssetMeta(assetId: number): Promise<ProbedMediaMeta | null> {
+  const asset = getAssetById(assetId);
+  if (!asset || !fs.existsSync(asset.path)) return null;
+  const meta = await probeMediaMeta(asset.path);
+  updateAssetMeta(assetId, {
+    duration: meta.duration > 0 ? meta.duration : asset.duration,
+    bitrate: meta.bitrate > 0 ? meta.bitrate : asset.bitrate,
+    sample_rate: meta.sample_rate > 0 ? meta.sample_rate : asset.sample_rate,
+    bit_depth: meta.bit_depth,
+    channels: meta.channels,
+    channel_layout: meta.channel_layout,
+    audio_codec: meta.audio_codec,
+    video_codec: meta.video_codec,
+    width: meta.width > 0 ? meta.width : asset.width,
+    height: meta.height > 0 ? meta.height : asset.height,
+    fps: meta.fps,
+    hdr_type: meta.hdr_type,
+  });
+  return meta;
+}
+
+/**
+ * Extract normalized waveform peaks using ffmpeg for high-res / DSD / APE formats unsupported by Web Audio API
+ */
+export function extractWaveformWithFfmpeg(
+  filePath: string,
+  barCount = 120
+): Promise<{ peaks: number[]; duration: number } | null> {
+  const ffmpeg = getBin(FFMPEG_PATHS, 'ffmpeg');
+  if (!ffmpeg || !fs.existsSync(filePath)) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    const SAMPLE_RATE = 2000;
+    const MAX_BYTES = 40 * 1024 * 1024;
+    const proc = spawn(
+      ffmpeg,
+      ['-v', 'error', '-i', filePath, '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1'],
+      { stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!ok || totalBytes < 4) {
+        resolve(null);
+        return;
+      }
+      const buf = Buffer.concat(chunks);
+      const sampleCount = Math.floor(buf.length / 2);
+      const blockSize = Math.max(1, Math.floor(sampleCount / barCount));
+      const rawPeaks: number[] = [];
+      let maxPeak = 0.001;
+
+      for (let i = 0; i < barCount; i++) {
+        const start = i * blockSize;
+        let sum = 0;
+        let count = 0;
+        const step = Math.max(1, Math.floor(blockSize / 64));
+        for (let j = 0; j < blockSize && start + j < sampleCount; j += step) {
+          sum += Math.abs(buf.readInt16LE((start + j) * 2)) / 32768;
+          count++;
+        }
+        const avg = count > 0 ? sum / count : 0;
+        if (avg > maxPeak) maxPeak = avg;
+        rawPeaks.push(avg);
+      }
+
+      const peaks = rawPeaks.map((p) => Number(Math.max(0.06, Math.min(1, p / maxPeak)).toFixed(3)));
+      resolve({ peaks, duration: sampleCount / SAMPLE_RATE });
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(totalBytes >= 4);
+    }, 15000);
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      if (totalBytes + chunk.length <= MAX_BYTES) {
+        chunks.push(chunk);
+        totalBytes += chunk.length;
+      } else {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    proc.on('error', () => finish(false));
+    proc.on('close', (code) => finish(code === 0 || totalBytes > 1024));
+  });
 }
 
 /**
@@ -323,7 +544,7 @@ export async function importSingleFile(
   const hash = computeFastHash(filePath, stat.size);
   const meta =
     mediaType === 'pdf'
-      ? { duration: 0, bitrate: 0, sample_rate: 0, width: 0, height: 0 }
+      ? { ...EMPTY_META }
       : await probeMediaMeta(filePath);
 
   let thumbnail_path: string | null = null;
@@ -353,8 +574,15 @@ export async function importSingleFile(
     duration: meta.duration,
     bitrate: meta.bitrate,
     sample_rate: meta.sample_rate,
+    bit_depth: meta.bit_depth,
+    channels: meta.channels,
+    channel_layout: meta.channel_layout,
+    audio_codec: meta.audio_codec,
+    video_codec: meta.video_codec,
     width: meta.width,
     height: meta.height,
+    fps: meta.fps,
+    hdr_type: meta.hdr_type,
     is_broken: brokenReason ? 1 : 0,
     thumbnail_path,
     sprite_path,

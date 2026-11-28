@@ -41,8 +41,8 @@ const plistSets = [
   ['Set :CFBundleExecutable FreeEagle'],
   ['Set :CFBundleIdentifier com.freeeagle.app'],
   ['Set :CFBundleIconFile icon.icns'],
-  ['Set :CFBundleShortVersionString 1.1.0'],
-  ['Set :CFBundleVersion 1.1.0'],
+  ['Set :CFBundleShortVersionString 1.2.0'],
+  ['Set :CFBundleVersion 1.2.0'],
 ];
 for (const [cmd] of plistSets) {
   try {
@@ -75,7 +75,7 @@ fs.writeFileSync(
     {
       name: 'free-eagle',
       productName: 'FreeEagle',
-      version: '1.1.0',
+      version: '1.2.0',
       description: 'Local media asset manager for video editors',
       main: 'dist-electron/main.js',
     },

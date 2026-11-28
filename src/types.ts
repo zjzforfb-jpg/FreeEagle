@@ -84,8 +84,15 @@ export interface Asset {
   duration: number;
   bitrate: number;
   sample_rate: number;
+  bit_depth: number;
+  channels: number;
+  channel_layout: string;
+  audio_codec: string;
+  video_codec: string;
   width: number;
   height: number;
+  fps: number;
+  hdr_type: string;
   bpm: number;
   waveform_json: string | null;
   colors_json: string | null;
@@ -101,6 +108,36 @@ export interface Asset {
   mtime: number;
   created_at: number;
   tags: Tag[];
+}
+
+export interface AudioOutputDevice {
+  id: string;
+  label: string;
+}
+
+export interface MpvAudioState {
+  active: boolean;
+  assetId: number | null;
+  paused: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  engine: 'mpv';
+  exclusive: boolean;
+  deviceLabel: string;
+  sourceParams?: {
+    samplerate?: number;
+    format?: string;
+    channels?: string;
+  };
+  outputParams?: {
+    samplerate?: number;
+    format?: string;
+    channels?: string;
+  };
+  ended?: boolean;
+  error?: string;
 }
 
 export interface AssetQuery {
@@ -119,6 +156,7 @@ export interface AssetQuery {
   hideBroken?: boolean;
   minRating?: number;
   durationRange?: 'all' | 'short' | 'medium' | 'long';
+  qualityFilter?: 'all' | 'hires' | 'lossless' | '4k' | 'hdr';
   ext?: string;
   colorHex?: string;
   aspectRatio?: 'all' | 'landscape' | 'portrait' | 'square';
@@ -176,6 +214,15 @@ export interface AppSettings {
   videoAutoPlay: boolean;
   videoMutedDefault: boolean;
   sfxMaxDuration: number;
+  audioEngine: 'auto' | 'mpv' | 'html5';
+  webAudioDeviceId: string;
+  mpvAudioDevice: string;
+  audioExclusive: boolean;
+  audioHighQualityResample: boolean;
+  audioChannelMode: 'stereo' | 'left' | 'right' | 'mono';
+  videoEngine: 'auto' | 'mpv' | 'html5';
+  videoQualityPreset: 'high' | 'balanced' | 'fast';
+  videoHdrToneMapping: boolean;
   customTaxonomy?: Record<string, Record<string, string[]>>;
   audioReclassifiedV1?: boolean;
 }
@@ -187,5 +234,6 @@ export interface StorageInfo {
   thumbCacheBytes: number;
   ffmpegPath: string | null;
   ffprobePath: string | null;
+  mpvPath: string | null;
 }
 

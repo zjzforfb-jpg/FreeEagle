@@ -1,5 +1,5 @@
 import React from 'react';
-import { Palette, RotateCcw, Tag as TagIcon, X } from 'lucide-react';
+import { Palette, RotateCcw, Sparkles, Tag as TagIcon, X } from 'lucide-react';
 import type { AssetQuery, Tag } from '../types';
 
 const EAGLE_COLORS = [
@@ -28,11 +28,13 @@ interface FilterBarProps {
   ext: string;
   colorHex: string;
   aspectRatio: NonNullable<AssetQuery['aspectRatio']>;
+  qualityFilter: NonNullable<AssetQuery['qualityFilter']>;
   onToggleTagId: (id: number, exclude?: boolean) => void;
   onTagModeChange: (mode: 'AND' | 'OR') => void;
   onExtChange: (ext: string) => void;
   onColorHexChange: (hex: string) => void;
   onAspectRatioChange: (ar: NonNullable<AssetQuery['aspectRatio']>) => void;
+  onQualityFilterChange: (q: NonNullable<AssetQuery['qualityFilter']>) => void;
   onReset: () => void;
 }
 
@@ -45,11 +47,13 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   ext,
   colorHex,
   aspectRatio,
+  qualityFilter,
   onToggleTagId,
   onTagModeChange,
   onExtChange,
   onColorHexChange,
   onAspectRatioChange,
+  onQualityFilterChange,
   onReset,
 }) => {
   return (
@@ -123,6 +127,26 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           <option value="landscape">横屏 (16:9)</option>
           <option value="portrait">竖屏 (9:16)</option>
           <option value="square">方形 (1:1)</option>
+        </select>
+      </div>
+
+      {/* Quality (Hi-Res / Lossless / 4K / HDR) */}
+      <div className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1 opacity-60">
+          <Sparkles className="w-3 h-3 text-amber-400" />
+          品质:
+        </span>
+        <select
+          value={qualityFilter}
+          onChange={(e) => onQualityFilterChange(e.target.value as NonNullable<AssetQuery['qualityFilter']>)}
+          className="rounded px-2 py-0.5 border border-white/10 focus:outline-none"
+          style={{ backgroundColor: 'var(--bg-input)' }}
+        >
+          <option value="all">全部品质</option>
+          <option value="hires">Hi-Res (&gt;48kHz / 24bit)</option>
+          <option value="lossless">无损音频 (FLAC/WAV/DSD)</option>
+          <option value="4k">4K 超清视频</option>
+          <option value="hdr">HDR / Dolby Vision</option>
         </select>
       </div>
 

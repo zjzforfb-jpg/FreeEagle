@@ -3,11 +3,13 @@ import type {
   AppStats,
   Asset,
   AssetQuery,
+  AudioOutputDevice,
   BrokenAssetInfo,
   DuplicateGroup,
   Folder,
   Library,
   MediaType,
+  MpvAudioState,
   ScanProgress,
   SmartFolder,
   SmartFolderRules,
@@ -73,6 +75,67 @@ const eagleApi = {
     ipcRenderer.invoke('assets:merge-all-duplicates'),
   scanBrokenAssets: (): Promise<BrokenAssetInfo[]> => ipcRenderer.invoke('assets:scan-broken'),
   trashBrokenAssets: (ids?: number[]): Promise<number> => ipcRenderer.invoke('assets:trash-broken', ids),
+  probeAssetMeta: (
+    assetId: number
+  ): Promise<{
+    duration: number;
+    bitrate: number;
+    sample_rate: number;
+    bit_depth: number;
+    channels: number;
+    channel_layout: string;
+    audio_codec: string;
+    video_codec: string;
+    width: number;
+    height: number;
+    fps: number;
+    hdr_type: string;
+  } | null> => ipcRenderer.invoke('assets:probe-meta', assetId),
+  extractWaveformFfmpeg: (filePath: string): Promise<{ peaks: number[]; duration: number } | null> =>
+    ipcRenderer.invoke('audio:extract-waveform', filePath),
+
+  // mpv Hi-Res Audio & Cinema Video Engine
+  getMpvStatus: (): Promise<{ available: boolean; path: string | null }> => ipcRenderer.invoke('mpv:status'),
+  listMpvAudioDevices: (): Promise<AudioOutputDevice[]> => ipcRenderer.invoke('mpv:audio-devices'),
+  mpvAudioPlay: (
+    assetId: number,
+    filePath: string,
+    opts?: {
+      startTime?: number;
+      volume?: number;
+      muted?: boolean;
+      loop?: boolean;
+      speed?: number;
+      channelMode?: 'stereo' | 'left' | 'right' | 'mono';
+      audioDevice?: string;
+      exclusive?: boolean;
+      highQualityResample?: boolean;
+    }
+  ): Promise<MpvAudioState> => ipcRenderer.invoke('mpv:audio-play', assetId, filePath, opts),
+  mpvAudioSetPaused: (paused: boolean): Promise<void> => ipcRenderer.invoke('mpv:audio-pause', paused),
+  mpvAudioSeek: (seconds: number): Promise<void> => ipcRenderer.invoke('mpv:audio-seek', seconds),
+  mpvAudioSetVolume: (vol: number): Promise<void> => ipcRenderer.invoke('mpv:audio-volume', vol),
+  mpvAudioSetMuted: (muted: boolean): Promise<void> => ipcRenderer.invoke('mpv:audio-muted', muted),
+  mpvAudioSetLoop: (loop: boolean): Promise<void> => ipcRenderer.invoke('mpv:audio-loop', loop),
+  mpvAudioSetSpeed: (speed: number): Promise<void> => ipcRenderer.invoke('mpv:audio-speed', speed),
+  mpvAudioSetChannelMode: (mode: 'stereo' | 'left' | 'right' | 'mono'): Promise<void> =>
+    ipcRenderer.invoke('mpv:audio-channel', mode),
+  mpvAudioReconfigure: (device: string, exclusive: boolean, hqResample: boolean): Promise<void> =>
+    ipcRenderer.invoke('mpv:audio-reconfigure', device, exclusive, hqResample),
+  mpvAudioStop: (): Promise<void> => ipcRenderer.invoke('mpv:audio-stop'),
+  mpvVideoOpen: (
+    filePath: string,
+    title: string,
+    opts?: {
+      qualityPreset?: 'high' | 'balanced' | 'fast';
+      hdrToneMapping?: boolean;
+      audioDevice?: string;
+      exclusive?: boolean;
+      muted?: boolean;
+      volume?: number;
+    }
+  ): Promise<void> => ipcRenderer.invoke('mpv:video-open', filePath, title, opts),
+  mpvVideoClose: (): Promise<void> => ipcRenderer.invoke('mpv:video-close'),
   importEagleLibraryDialog: (): Promise<{ imported: number; libraries: string[] } | null> =>
     ipcRenderer.invoke('eagle:import-dialog'),
   importEagleLibraryPath: (rootPath: string): Promise<{ imported: number; libraries: string[] }> =>
@@ -150,6 +213,11 @@ const eagleApi = {
     const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof cb>[0]) => cb(data);
     ipcRenderer.on('ai:progress', listener);
     return () => ipcRenderer.removeListener('ai:progress', listener);
+  },
+  onMpvAudioState: (cb: (state: MpvAudioState) => void): (() => void) => {
+    const listener = (_: Electron.IpcRendererEvent, data: MpvAudioState) => cb(data);
+    ipcRenderer.on('mpv:audio-state', listener);
+    return () => ipcRenderer.removeListener('mpv:audio-state', listener);
   },
 };
 

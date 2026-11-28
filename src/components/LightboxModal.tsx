@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Film,
   Repeat,
   RotateCcw,
   StepBack,
@@ -13,12 +14,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { Asset } from '../types';
-import { formatDuration, formatFileSize } from '../utils/format';
+import { applyMediaSinkId, formatDuration, formatFileSize } from '../utils/format';
 
 interface LightboxModalProps {
   asset: Asset | null;
   videoAutoPlay?: boolean;
   videoMutedDefault?: boolean;
+  webAudioDeviceId?: string;
+  mpvAvailable?: boolean;
+  onOpenMpvCinema?: (asset: Asset) => void;
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -29,6 +33,9 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   asset,
   videoAutoPlay = true,
   videoMutedDefault = false,
+  webAudioDeviceId = '',
+  mpvAvailable = false,
+  onOpenMpvCinema,
   onClose,
   onPrev,
   onNext,
@@ -44,6 +51,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
+  const [videoError, setVideoError] = useState(false);
 
   useEffect(() => {
     setZoom(1);
@@ -51,7 +59,14 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
     setPlaybackRate(1);
     setLoopA(null);
     setLoopB(null);
+    setVideoError(false);
   }, [asset?.id]);
+
+  useEffect(() => {
+    if (asset?.media_type === 'video' && videoRef.current && webAudioDeviceId) {
+      applyMediaSinkId(videoRef.current, webAudioDeviceId);
+    }
+  }, [asset?.id, asset?.media_type, webAudioDeviceId]);
 
   useEffect(() => {
     if (!asset) return;
@@ -128,8 +143,15 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <span className="text-[13px] font-medium truncate">{asset.name}</span>
           <span className="text-[11px] text-zinc-400">
             {asset.width > 0 ? `${asset.width}×${asset.height} · ` : ''}
+            {asset.video_codec ? `${asset.video_codec} · ` : ''}
+            {asset.fps > 0 ? `${asset.fps}fps · ` : ''}
             {formatFileSize(asset.size)}
           </span>
+          {asset.hdr_type && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-600/40 text-purple-200 font-semibold">
+              {asset.hdr_type}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -246,6 +268,19 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
                 <Camera className="w-3.5 h-3.5" />
                 截图
               </button>
+              {mpvAvailable && onOpenMpvCinema && (
+                <button
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    onOpenMpvCinema(asset);
+                  }}
+                  title="切换至 mpv 影院硬解引擎（支持 MKV / HDR Tone-Mapping / ProRes / 多音轨字幕）"
+                  className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-medium flex items-center gap-1"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  mpv 影院硬解
+                </button>
+              )}
             </div>
           )}
 
@@ -306,14 +341,36 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
         )}
 
         {asset.media_type === 'video' && (
-          <video
-            ref={videoRef}
-            src={window.eagle.mediaUrl(asset.path)}
-            controls
-            autoPlay={videoAutoPlay}
-            muted={videoMutedDefault}
-            className="max-w-[90vw] max-h-[82vh] rounded-lg shadow-2xl bg-black"
-          />
+          videoError ? (
+            <div className="flex flex-col items-center justify-center p-8 rounded-2xl bg-zinc-900/90 border border-white/15 text-white text-center max-w-md space-y-3">
+              <Film className="w-10 h-10 text-purple-400" />
+              <div className="text-[14px] font-semibold">浏览器内核不支持该视频封装或编码</div>
+              <div className="text-[12px] text-zinc-400">
+                MKV / AVI / TS / ProRes / HEVC 10-bit / AC3 音轨电影建议使用内置 mpv 影院引擎硬解播放。
+              </div>
+              {mpvAvailable && onOpenMpvCinema ? (
+                <button
+                  onClick={() => onOpenMpvCinema(asset)}
+                  className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[13px] font-medium flex items-center gap-2"
+                >
+                  <Film className="w-4 h-4" />
+                  立即用 mpv 影院引擎打开
+                </button>
+              ) : (
+                <div className="text-[11px] text-amber-300">请先安装 mpv：brew install mpv</div>
+              )}
+            </div>
+          ) : (
+            <video
+              ref={videoRef}
+              src={window.eagle.mediaUrl(asset.path)}
+              controls
+              autoPlay={videoAutoPlay}
+              muted={videoMutedDefault}
+              onError={() => setVideoError(true)}
+              className="max-w-[90vw] max-h-[82vh] rounded-lg shadow-2xl bg-black"
+            />
+          )
         )}
 
         {asset.media_type === 'pdf' && (

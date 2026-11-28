@@ -4,11 +4,13 @@ import type {
   AppStats,
   Asset,
   AssetQuery,
+  AudioOutputDevice,
   BrokenAssetInfo,
   DuplicateGroup,
   Folder,
   Library,
   MediaType,
+  MpvAudioState,
   ScanProgress,
   SmartFolder,
   SmartFolderRules,
@@ -94,6 +96,36 @@ export interface EagleAPI {
   deleteTag: (tagId: number) => Promise<void>;
 
   getStats: () => Promise<AppStats>;
+  probeAssetMeta: (assetId: number) => Promise<{
+    duration: number;
+    bitrate: number;
+    sample_rate: number;
+    bit_depth: number;
+    channels: number;
+    channel_layout: string;
+    audio_codec: string;
+    video_codec: string;
+    width: number;
+    height: number;
+    fps: number;
+    hdr_type: string;
+  } | null>;
+  extractWaveformFfmpeg: (filePath: string) => Promise<{ peaks: number[]; duration: number } | null>;
+  getMpvStatus: () => Promise<{ available: boolean; path: string | null }>;
+  listMpvAudioDevices: () => Promise<AudioOutputDevice[]>;
+  mpvAudioPlay: (assetId: number, filePath: string, opts?: Record<string, unknown>) => Promise<MpvAudioState>;
+  mpvAudioSetPaused: (paused: boolean) => Promise<void>;
+  mpvAudioSeek: (seconds: number) => Promise<void>;
+  mpvAudioSetVolume: (vol0to200: number) => Promise<void>;
+  mpvAudioSetMuted: (muted: boolean) => Promise<void>;
+  mpvAudioSetLoop: (loop: boolean) => Promise<void>;
+  mpvAudioSetSpeed: (speed: number) => Promise<void>;
+  mpvAudioSetChannelMode: (mode: 'stereo' | 'left' | 'right' | 'mono') => Promise<void>;
+  mpvAudioReconfigure: (device: string, exclusive: boolean, hqResample: boolean) => Promise<void>;
+  mpvAudioStop: () => Promise<void>;
+  mpvVideoOpen: (filePath: string, title: string, opts?: Record<string, unknown>) => Promise<void>;
+  mpvVideoClose: () => Promise<void>;
+  onMpvAudioState: (cb: (state: MpvAudioState) => void) => () => void;
   showInFinder: (filePath: string) => Promise<void>;
   openExternalPath: (filePath: string) => Promise<void>;
   copyFileToClipboard: (filePath: string) => Promise<boolean>;

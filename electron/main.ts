@@ -56,11 +56,21 @@ import {
 import { AppSettings, readSettings, saveSettings } from './settings';
 import { discoverEagleLibraries, importEagleLibrary } from './eagleImporter';
 import {
+  extractWaveformWithFfmpeg,
   importFoldersOnly,
   importSingleFile,
+  probeAndSaveAssetMeta,
   scanFolderAssets,
   setThumbnailCacheDir,
 } from './scanner';
+import {
+  MpvAudioController,
+  MpvAudioPlayOptions,
+  MpvVideoController,
+  MpvVideoOpenOptions,
+  findMpvPath,
+  listMpvAudioDevices,
+} from './mpvEngine';
 import type { AssetQuery, MediaType, SmartFolderRules } from './types';
 
 // Ensure packaged FreeEagle.app always shares the existing userData directory (preserving all indexed assets & AI config)
@@ -69,6 +79,10 @@ app.setPath('userData', path.join(app.getPath('appData'), 'free-eagle'));
 
 let mainWindow: BrowserWindow | null = null;
 const activeWatchers = new Map<number, fs.FSWatcher>();
+const mpvAudio = new MpvAudioController((state) => {
+  mainWindow?.webContents.send('mpv:audio-state', state);
+});
+const mpvVideo = new MpvVideoController();
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -90,12 +104,21 @@ function getMimeType(filePath: string): string {
     '.wav': 'audio/wav',
     '.flac': 'audio/flac',
     '.m4a': 'audio/mp4',
+    '.alac': 'audio/mp4',
     '.aac': 'audio/aac',
     '.ogg': 'audio/ogg',
+    '.opus': 'audio/opus',
+    '.aiff': 'audio/aiff',
+    '.aif': 'audio/aiff',
     '.mp4': 'video/mp4',
     '.mov': 'video/quicktime',
     '.mkv': 'video/x-matroska',
     '.webm': 'video/webm',
+    '.m4v': 'video/x-m4v',
+    '.avi': 'video/x-msvideo',
+    '.ts': 'video/mp2t',
+    '.m2ts': 'video/mp2t',
+    '.flv': 'video/x-flv',
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.png': 'image/png',
@@ -352,6 +375,39 @@ function registerIpcHandlers() {
   ipcMain.handle('assets:merge-all-duplicates', () => mergeAllDuplicates());
   ipcMain.handle('assets:scan-broken', () => scanBrokenAssets());
   ipcMain.handle('assets:trash-broken', (_e, ids?: number[]) => trashBrokenAssets(ids));
+  ipcMain.handle('assets:probe-meta', (_e, assetId: number) => probeAndSaveAssetMeta(assetId));
+  ipcMain.handle('audio:extract-waveform', (_e, filePath: string) => extractWaveformWithFfmpeg(filePath));
+
+  // mpv High-Res Audio & Cinema Video Engine
+  ipcMain.handle('mpv:status', () => {
+    const mpvPath = findMpvPath();
+    return { available: Boolean(mpvPath), path: mpvPath };
+  });
+  ipcMain.handle('mpv:audio-devices', () => listMpvAudioDevices());
+  ipcMain.handle('mpv:audio-play', async (_e, assetId: number, filePath: string, opts?: MpvAudioPlayOptions) => {
+    mpvVideo.close();
+    return mpvAudio.playFile(assetId, filePath, opts);
+  });
+  ipcMain.handle('mpv:audio-pause', (_e, paused: boolean) => mpvAudio.setPaused(paused));
+  ipcMain.handle('mpv:audio-seek', (_e, seconds: number) => mpvAudio.seek(seconds));
+  ipcMain.handle('mpv:audio-volume', (_e, vol: number) => mpvAudio.setVolume(vol));
+  ipcMain.handle('mpv:audio-muted', (_e, muted: boolean) => mpvAudio.setMuted(muted));
+  ipcMain.handle('mpv:audio-loop', (_e, loop: boolean) => mpvAudio.setLoop(loop));
+  ipcMain.handle('mpv:audio-speed', (_e, speed: number) => mpvAudio.setSpeed(speed));
+  ipcMain.handle('mpv:audio-channel', (_e, mode: 'stereo' | 'left' | 'right' | 'mono') =>
+    mpvAudio.setChannelMode(mode)
+  );
+  ipcMain.handle(
+    'mpv:audio-reconfigure',
+    (_e, device: string, exclusive: boolean, hqResample: boolean) =>
+      mpvAudio.reconfigureAudio(device, exclusive, hqResample)
+  );
+  ipcMain.handle('mpv:audio-stop', () => mpvAudio.stop());
+  ipcMain.handle('mpv:video-open', async (_e, filePath: string, title: string, opts?: MpvVideoOpenOptions) => {
+    await mpvAudio.stop();
+    return mpvVideo.open(filePath, title, opts);
+  });
+  ipcMain.handle('mpv:video-close', () => mpvVideo.close());
 
   // AI Tagging Config & Runners (config stored locally in userData, never in source code)
   const getAiConfigPath = () => path.join(app.getPath('userData'), 'ai-config.json');
@@ -443,6 +499,7 @@ function registerIpcHandlers() {
       thumbCacheBytes,
       ffmpegPath: findBin(['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg']),
       ffprobePath: findBin(['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe']),
+      mpvPath: findMpvPath(),
     };
   });
 
@@ -685,6 +742,8 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  mpvAudio.dispose();
+  mpvVideo.dispose();
   for (const w of activeWatchers.values()) {
     try {
       w.close();

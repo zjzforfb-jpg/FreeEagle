@@ -1,0 +1,15 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.app/
+*.dmg
+*.zip
+*.sqlite
+*.sqlite.tmp
+ai-config.json
+settings.json
+.DS_Store
+*.log
+.env
+.env.*

@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark-gray"] {
+  --bg-main: #16171a;
+  --bg-panel: #1c1e22;
+  --bg-topbar: #1a1c20;
+  --bg-input: #121316;
+  --bg-elevated: #23262d;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --text-primary: #e6e8ec;
+  --text-secondary: #9ca3af;
+}
+
+[data-theme="pure-black"] {
+  --bg-main: #09090b;
+  --bg-panel: #111114;
+  --bg-topbar: #0e0e11;
+  --bg-input: #050507;
+  --bg-elevated: #18181d;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+}
+
+[data-theme="blue-gray"] {
+  --bg-main: #131924;
+  --bg-panel: #192231;
+  --bg-topbar: #161f2d;
+  --bg-input: #0f151f;
+  --bg-elevated: #212c3f;
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --text-primary: #e2e8f0;
+  --text-secondary: #94a3b8;
+}
+
+[data-theme="warm-dark"] {
+  --bg-main: #1b1817;
+  --bg-panel: #231f1d;
+  --bg-topbar: #201c1a;
+  --bg-input: #151211;
+  --bg-elevated: #2d2825;
+  --border-subtle: rgba(255, 240, 225, 0.08);
+  --text-primary: #f2ece6;
+  --text-secondary: #a89f97;
+}
+
+[data-theme="light"] {
+  --bg-main: #f3f4f6;
+  --bg-panel: #ffffff;
+  --bg-topbar: #fafafa;
+  --bg-input: #e5e7eb;
+  --bg-elevated: #f9fafb;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --text-primary: #111827;
+  --text-secondary: #6b7280;
+}
+
+@layer base {
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    background-color: var(--bg-main);
+    color: var(--text-primary);
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.45);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

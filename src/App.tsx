@@ -1,0 +1,1129 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sidebar, type NavSection } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { FilterBar } from './components/FilterBar';
+import { AssetList } from './components/AssetList';
+import { Inspector } from './components/Inspector';
+import { WaveformPlayer } from './components/WaveformPlayer';
+import { LightboxModal } from './components/LightboxModal';
+import { AiTagModal } from './components/AiTagModal';
+import { SettingsModal } from './components/SettingsModal';
+import {
+  DuplicateModal,
+  QuickJumpModal,
+  QuickTagModal,
+  SmartFolderModal,
+  TagManagerModal,
+} from './components/Modals';
+import type {
+  AppSettings,
+  AppStats,
+  Asset,
+  AssetMarker,
+  AssetQuery,
+  Folder,
+  Library,
+  MediaType,
+  ScanProgress,
+  SmartFolder,
+  SmartFolderRules,
+  Tag,
+  ThemeId,
+} from './types';
+
+const EMPTY_STATS: AppStats = {
+  totalAssets: 0,
+  favorites: 0,
+  untagged: 0,
+  trash: 0,
+  recent: 0,
+  broken: 0,
+  music: 0,
+  sfx: 0,
+  video: 0,
+  image: 0,
+  pdf: 0,
+  scannedFolders: 0,
+  totalFolders: 0,
+};
+
+const DEFAULT_APP_SETTINGS: AppSettings = {
+  defaultViewMode: 'list',
+  defaultCardSize: 220,
+  defaultFoldersExpanded: false,
+  chorusMode: 'auto',
+  seekStepSeconds: 10,
+  onTrackEnded: 'next',
+  autoPlayOnStep: true,
+  videoAutoPlay: true,
+  videoMutedDefault: false,
+  sfxMaxDuration: 20,
+};
+
+export const App: React.FC = () => {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [theme, setTheme] = useState<ThemeId>(() => (localStorage.getItem('fe-theme') as ThemeId) || 'dark-gray');
+  const [libraries, setLibraries] = useState<Library[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [extensions, setExtensions] = useState<string[]>([]);
+  const [stats, setStats] = useState<AppStats>(EMPTY_STATS);
+  const [assets, setAssets] = useState<Asset[]>([]);
+
+  // Navigation & Advanced Filters
+  const [activeNav, setActiveNav] = useState<NavSection>({ type: 'all' });
+  const [mediaTypeFilter, setMediaTypeFilter] = useState<MediaType | 'all'>('all');
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [showFilterBar, setShowFilterBar] = useState(false);
+  const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [excludeTagIds, setExcludeTagIds] = useState<number[]>([]);
+  const [tagMode, setTagMode] = useState<'AND' | 'OR'>('AND');
+  const [extFilter, setExtFilter] = useState('all');
+  const [colorHex, setColorHex] = useState('');
+  const [aspectRatio, setAspectRatio] = useState<NonNullable<AssetQuery['aspectRatio']>>('all');
+  const [durationRange, setDurationRange] = useState<NonNullable<AssetQuery['durationRange']>>('all');
+  const [minRating, setMinRating] = useState(0);
+  const [sortBy, setSortBy] = useState<NonNullable<AssetQuery['sortBy']>>('name');
+  const [sortOrder, setSortOrder] = useState<NonNullable<AssetQuery['sortOrder']>>('asc');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+  const [cardSize, setCardSize] = useState(220);
+
+  // Multi-selection & Playback
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [lastSelectedId, setLastSelectedId] = useState<number | null>(null);
+  const [playingAssetId, setPlayingAssetId] = useState<number | null>(null);
+  const [playingAssetObj, setPlayingAssetObj] = useState<Asset | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [chorusPreview, setChorusPreview] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+
+  // Modals & Context Menu & Toast
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [quickTagOpen, setQuickTagOpen] = useState(false);
+  const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [smartFolderModal, setSmartFolderModal] = useState<{ open: boolean; editing: SmartFolder | null }>({
+    open: false,
+    editing: null,
+  });
+  const [lightboxAssetId, setLightboxAssetId] = useState<number | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ asset: Asset; x: number; y: number } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('fe-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    window.eagle.getSettings().then((s) => {
+      if (s) {
+        setSettings(s);
+        setViewMode(s.defaultViewMode);
+        setCardSize(s.defaultCardSize);
+      }
+    });
+  }, []);
+
+  const handleUpdateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    const next = await window.eagle.saveSettings(patch);
+    setSettings(next);
+  }, []);
+
+  const loadSidebarData = useCallback(async () => {
+    const [libs, flds, sfs, tgs, exts, st] = await Promise.all([
+      window.eagle.listLibraries(),
+      window.eagle.listFolders(),
+      window.eagle.listSmartFolders(),
+      window.eagle.listTags(mediaTypeFilter),
+      window.eagle.listExtensions(),
+      window.eagle.getStats(),
+    ]);
+    setLibraries(libs);
+    setFolders(flds);
+    setSmartFolders(sfs);
+    setTags(tgs);
+    setExtensions(exts);
+    setStats(st);
+  }, [mediaTypeFilter]);
+
+  const activeSmartFolder = useMemo(
+    () => (activeNav.type === 'smart' ? smartFolders.find((s) => s.id === activeNav.smartFolderId) || null : null),
+    [activeNav, smartFolders]
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 180);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const loadAssets = useCallback(async () => {
+    const query: AssetQuery = {
+      mediaType: mediaTypeFilter,
+      search: debouncedSearch,
+      tagIds: selectedTagIds,
+      excludeTagIds,
+      tagMode,
+      ext: extFilter,
+      colorHex,
+      aspectRatio,
+      durationRange,
+      minRating,
+      sortBy,
+      sortOrder,
+    };
+
+    if (activeNav.type === 'favorites') query.favoritesOnly = true;
+    if (activeNav.type === 'untagged') query.untaggedOnly = true;
+    if (activeNav.type === 'recent') query.recentOnly = true;
+    if (activeNav.type === 'random') query.randomOrder = true;
+    if (activeNav.type === 'trash') query.trashOnly = true;
+    if (activeNav.type === 'folder') query.folderId = activeNav.folderId;
+    if (activeNav.type === 'tag') {
+      query.tagIds = Array.from(new Set([...(query.tagIds || []), activeNav.tagId]));
+    }
+    if (activeNav.type === 'smart' && activeSmartFolder) {
+      const r = activeSmartFolder.rules;
+      if (r.mediaType && r.mediaType !== 'all') query.mediaType = r.mediaType;
+      if (r.minRating) query.minRating = Math.max(query.minRating || 0, r.minRating);
+      if (r.favoritesOnly) query.favoritesOnly = true;
+      if (r.durationRange && r.durationRange !== 'all') query.durationRange = r.durationRange;
+      if (r.tagIds && r.tagIds.length > 0) query.tagIds = Array.from(new Set([...(query.tagIds || []), ...r.tagIds]));
+      if (r.search) query.search = [query.search, r.search].filter(Boolean).join(' ');
+    }
+
+    const rows = await window.eagle.queryAssets(query);
+    setAssets(rows);
+  }, [
+    activeNav,
+    activeSmartFolder,
+    mediaTypeFilter,
+    debouncedSearch,
+    selectedTagIds,
+    excludeTagIds,
+    tagMode,
+    extFilter,
+    colorHex,
+    aspectRatio,
+    durationRange,
+    minRating,
+    sortBy,
+    sortOrder,
+  ]);
+
+  useEffect(() => {
+    loadSidebarData();
+  }, [loadSidebarData]);
+
+  useEffect(() => {
+    loadAssets();
+  }, [loadAssets]);
+
+  useEffect(() => {
+    const u1 = window.eagle.onScanProgress((prog) => {
+      setScanProgress(prog);
+      if (prog.done) {
+        loadSidebarData();
+        loadAssets();
+      }
+    });
+    const u2 = window.eagle.onLibraryChanged(() => {
+      loadSidebarData();
+      loadAssets();
+    });
+    return () => {
+      u1();
+      u2();
+    };
+  }, [loadSidebarData, loadAssets]);
+
+  const activeFolder = useMemo(
+    () => (activeNav.type === 'folder' ? folders.find((f) => f.id === activeNav.folderId) || null : null),
+    [activeNav, folders]
+  );
+
+  const primarySelectedAsset = useMemo(() => {
+    if (lastSelectedId) {
+      const found = assets.find((a) => a.id === lastSelectedId);
+      if (found) return found;
+    }
+    const firstId = selectedIds.values().next().value;
+    return firstId ? assets.find((a) => a.id === firstId) || null : null;
+  }, [assets, selectedIds, lastSelectedId]);
+
+  const playingAsset = useMemo(
+    () => (playingAssetId ? assets.find((a) => a.id === playingAssetId) || playingAssetObj : primarySelectedAsset),
+    [assets, playingAssetId, playingAssetObj, primarySelectedAsset]
+  );
+
+  const lightboxAsset = useMemo(
+    () => (lightboxAssetId ? assets.find((a) => a.id === lightboxAssetId) || null : null),
+    [assets, lightboxAssetId]
+  );
+
+  const markViewed = useCallback((assetId: number) => {
+    window.eagle.updateAsset(assetId, { last_viewed_at: Date.now() });
+  }, []);
+
+  const pauseAudio = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    setIsPlaying(false);
+  }, []);
+
+  const openLightbox = useCallback(
+    (asset: Asset) => {
+      pauseAudio();
+      markViewed(asset.id);
+      setLightboxAssetId(asset.id);
+    },
+    [pauseAudio, markViewed]
+  );
+
+  const handleSelectAsset = useCallback(
+    (asset: Asset, e: React.MouseEvent) => {
+      setContextMenu(null);
+      if (e.metaKey || e.ctrlKey) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(asset.id)) next.delete(asset.id);
+          else next.add(asset.id);
+          return next;
+        });
+        setLastSelectedId(asset.id);
+      } else if (e.shiftKey && lastSelectedId !== null) {
+        const idxA = assets.findIndex((a) => a.id === lastSelectedId);
+        const idxB = assets.findIndex((a) => a.id === asset.id);
+        if (idxA >= 0 && idxB >= 0) {
+          const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+          setSelectedIds(new Set(assets.slice(start, end + 1).map((a) => a.id)));
+        }
+      } else {
+        setSelectedIds(new Set([asset.id]));
+        setLastSelectedId(asset.id);
+      }
+    },
+    [assets, lastSelectedId]
+  );
+
+  const playAsset = useCallback(
+    (asset: Asset) => {
+      markViewed(asset.id);
+      if (asset.media_type !== 'music' && asset.media_type !== 'sfx') {
+        openLightbox(asset);
+        return;
+      }
+      // Ensure any playing lightbox video is closed before playing music/sfx
+      setLightboxAssetId(null);
+      const audio = audioRef.current;
+      if (!audio) return;
+
+      if (playingAssetId === asset.id) {
+        if (audio.paused) {
+          audio.play().catch(() => {});
+          setIsPlaying(true);
+        } else {
+          audio.pause();
+          setIsPlaying(false);
+        }
+        return;
+      }
+
+      setSelectedIds(new Set([asset.id]));
+      setLastSelectedId(asset.id);
+      setPlayingAssetId(asset.id);
+      setPlayingAssetObj(asset);
+      audio.src = window.eagle.mediaUrl(asset.path);
+      audio.play().then(
+        () => setIsPlaying(true),
+        () => setIsPlaying(false)
+      );
+    },
+    [playingAssetId, markViewed, openLightbox]
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    if (primarySelectedAsset && primarySelectedAsset.media_type !== 'music' && primarySelectedAsset.media_type !== 'sfx') {
+      if (lightboxAssetId) {
+        setLightboxAssetId(null);
+      } else {
+        openLightbox(primarySelectedAsset);
+      }
+      return;
+    }
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!playingAsset && assets.length > 0) {
+      playAsset(assets[0]);
+      return;
+    }
+    if (audio.paused) {
+      setLightboxAssetId(null);
+      audio.play().catch(() => {});
+      setIsPlaying(true);
+    } else {
+      audio.pause();
+      setIsPlaying(false);
+    }
+  }, [primarySelectedAsset, lightboxAssetId, openLightbox, playingAsset, assets, playAsset]);
+
+  const stepTrack = useCallback(
+    (delta: number, autoPlay = true) => {
+      if (assets.length === 0) return;
+      const curIdx = assets.findIndex((a) => a.id === (lightboxAssetId ?? playingAssetId ?? lastSelectedId));
+      const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + assets.length) % assets.length;
+      const next = assets[nextIdx];
+      if (lightboxAssetId) {
+        setLightboxAssetId(next.id);
+        setSelectedIds(new Set([next.id]));
+        setLastSelectedId(next.id);
+        markViewed(next.id);
+      } else if (autoPlay) {
+        playAsset(next);
+      } else {
+        setSelectedIds(new Set([next.id]));
+        setLastSelectedId(next.id);
+      }
+    },
+    [assets, lightboxAssetId, playingAssetId, lastSelectedId, playAsset, markViewed]
+  );
+
+  const handleUpdateNotes = useCallback(async (assetId: number, notes: string) => {
+    await window.eagle.updateAsset(assetId, { notes });
+    setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, notes } : a)));
+    setPlayingAssetObj((prev) => (prev && prev.id === assetId ? { ...prev, notes } : prev));
+  }, []);
+
+  const handleRateAsset = useCallback(async (asset: Asset, rating: number) => {
+    await window.eagle.updateAsset(asset.id, { rating });
+    setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, rating } : a)));
+  }, []);
+
+  const handleToggleFavorite = useCallback(
+    async (asset: Asset) => {
+      const next = asset.is_favorite ? 0 : 1;
+      await window.eagle.updateAsset(asset.id, { is_favorite: next });
+      setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, is_favorite: next } : a)));
+      loadSidebarData();
+    },
+    [loadSidebarData]
+  );
+
+  const handleAddTag = useCallback(
+    async (assetId: number, tagName: string) => {
+      const tag = await window.eagle.addTagToAsset(assetId, tagName);
+      setAssets((prev) =>
+        prev.map((a) =>
+          a.id === assetId && !a.tags.some((t) => t.id === tag.id) ? { ...a, tags: [...a.tags, tag] } : a
+        )
+      );
+      loadSidebarData();
+    },
+    [loadSidebarData]
+  );
+
+  const handleRemoveTag = useCallback(
+    async (assetId: number, tagId: number) => {
+      await window.eagle.removeTagFromAsset(assetId, tagId);
+      setAssets((prev) =>
+        prev.map((a) => (a.id === assetId ? { ...a, tags: a.tags.filter((t) => t.id !== tagId) } : a))
+      );
+      loadSidebarData();
+    },
+    [loadSidebarData]
+  );
+
+  const handleBatchTag = useCallback(
+    async (tagName: string) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+      await window.eagle.batchAddTag(ids, tagName);
+      await loadAssets();
+      await loadSidebarData();
+      showToast(`已为 ${ids.length} 项添加标签 #${tagName}`);
+    },
+    [selectedIds, loadAssets, loadSidebarData, showToast]
+  );
+
+  const handleBatchRate = useCallback(
+    async (rating: number) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+      await window.eagle.batchUpdateAssets(ids, { rating });
+      setAssets((prev) => prev.map((a) => (selectedIds.has(a.id) ? { ...a, rating } : a)));
+      showToast(`已批量评分 ${rating}★`);
+    },
+    [selectedIds, showToast]
+  );
+
+  const handleBatchTrash = useCallback(
+    async (restore = false) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+      await window.eagle.batchUpdateAssets(ids, { is_deleted: restore ? 0 : 1 });
+      setSelectedIds(new Set());
+      await loadAssets();
+      await loadSidebarData();
+      showToast(restore ? `已还原 ${ids.length} 项` : `已将 ${ids.length} 项移入回收站`);
+    },
+    [selectedIds, loadAssets, loadSidebarData, showToast]
+  );
+
+  // Drag & Drop files from Finder directly into Free-eagle window
+  const handleWindowDrop = useCallback(
+    async (e: React.DragEvent) => {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer.files);
+      const paths = files.map((f) => (f as File & { path?: string }).path).filter((p): p is string => Boolean(p));
+      if (paths.length === 0) return;
+      const targetFolderId = activeNav.type === 'folder' ? activeNav.folderId : null;
+      const res = await window.eagle.importDroppedPaths(paths, targetFolderId);
+      if (res.imported > 0) {
+        await loadSidebarData();
+        await loadAssets();
+        showToast(`已成功导入 ${res.imported} 项`);
+      }
+    },
+    [activeNav, loadSidebarData, loadAssets, showToast]
+  );
+
+  // Global Eagle Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = async (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setQuickJumpOpen((v) => !v);
+        return;
+      }
+      if (
+        isInput ||
+        lightboxAssetId !== null ||
+        quickJumpOpen ||
+        quickTagOpen ||
+        tagManagerOpen ||
+        duplicatesOpen ||
+        aiModalOpen ||
+        settingsOpen ||
+        smartFolderModal.open
+      ) {
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedIds(new Set(assets.map((a) => a.id)));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && primarySelectedAsset) {
+        e.preventDefault();
+        const ok = await window.eagle.copyFileToClipboard(primarySelectedAsset.path);
+        if (ok) showToast('已复制文件到剪贴板（可直接粘贴到剪映 / Finder）');
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        const res = await window.eagle.pasteClipboardImage(activeNav.type === 'folder' ? activeNav.folderId : null);
+        if (res.imported) {
+          await loadSidebarData();
+          await loadAssets();
+          showToast('已从剪贴板导入图片');
+        }
+        return;
+      }
+      if (e.key.toLowerCase() === 't' && selectedIds.size > 0) {
+        e.preventDefault();
+        setQuickTagOpen(true);
+        return;
+      }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && selectedIds.size > 0 && activeNav.type !== 'trash') {
+        e.preventDefault();
+        handleBatchTrash(false);
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        stepTrack(1, settings.autoPlayOnStep);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        stepTrack(-1, settings.autoPlayOnStep);
+      } else if (e.key === 'ArrowRight' && audioRef.current && !lightboxAssetId) {
+        e.preventDefault();
+        audioRef.current.currentTime = Math.min(
+          audioRef.current.duration || 0,
+          audioRef.current.currentTime + settings.seekStepSeconds
+        );
+      } else if (e.key === 'ArrowLeft' && audioRef.current && !lightboxAssetId) {
+        e.preventDefault();
+        audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - settings.seekStepSeconds);
+      } else if (e.key >= '1' && e.key <= '5' && primarySelectedAsset) {
+        handleRateAsset(primarySelectedAsset, Number(e.key));
+      } else if (e.key.toLowerCase() === 'f' && primarySelectedAsset) {
+        handleToggleFavorite(primarySelectedAsset);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    assets,
+    primarySelectedAsset,
+    selectedIds,
+    activeNav,
+    quickJumpOpen,
+    quickTagOpen,
+    tagManagerOpen,
+    duplicatesOpen,
+    aiModalOpen,
+    settingsOpen,
+    settings.autoPlayOnStep,
+    settings.seekStepSeconds,
+    smartFolderModal.open,
+    lightboxAssetId,
+    handleTogglePlay,
+    stepTrack,
+    handleRateAsset,
+    handleToggleFavorite,
+    handleBatchTrash,
+    loadSidebarData,
+    loadAssets,
+    showToast,
+  ]);
+
+  const activeFilterCount =
+    selectedTagIds.length +
+    excludeTagIds.length +
+    (extFilter !== 'all' ? 1 : 0) +
+    (colorHex ? 1 : 0) +
+    (aspectRatio !== 'all' ? 1 : 0);
+
+  const headerTitle = useMemo(() => {
+    if (activeNav.type === 'all') return '全部素材';
+    if (activeNav.type === 'recent') return '最近浏览';
+    if (activeNav.type === 'random') return '随机探索';
+    if (activeNav.type === 'favorites') return '收藏夹';
+    if (activeNav.type === 'untagged') return '未打标签';
+    if (activeNav.type === 'trash') return '回收站';
+    if (activeNav.type === 'smart') return activeSmartFolder?.name || '智能文件夹';
+    if (activeNav.type === 'folder') return activeFolder?.display_name || '文件夹';
+    if (activeNav.type === 'tag') {
+      const t = tags.find((x) => x.id === activeNav.tagId);
+      return t ? `# ${t.name}` : '标签';
+    }
+    return 'Free-eagle';
+  }, [activeNav, activeFolder, activeSmartFolder, tags]);
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--bg-main)', color: 'var(--text-primary)' }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleWindowDrop}
+      onClick={() => contextMenu && setContextMenu(null)}
+    >
+      <audio
+        ref={audioRef}
+        preload="metadata"
+        onError={() => {
+          setIsPlaying(false);
+          if (playingAsset) {
+            showToast(`「${playingAsset.name}」播放出错，可在「体检」中检查文件是否有效`);
+          }
+        }}
+      />
+
+      <div className="flex-1 flex min-h-0">
+        {showSidebar && (
+          <Sidebar
+            libraries={libraries}
+            folders={folders}
+            smartFolders={smartFolders}
+            tags={tags}
+            stats={stats}
+            activeNav={activeNav}
+            mediaTypeFilter={mediaTypeFilter}
+            theme={theme}
+            onChangeTheme={setTheme}
+            onSelectNav={(nav) => {
+              setActiveNav(nav);
+              setSelectedIds(new Set());
+            }}
+            onSelectMediaType={setMediaTypeFilter}
+            onAddLibrary={async (type) => {
+              const res = await window.eagle.addLibraryDialog(type);
+              if (res) {
+                await loadSidebarData();
+                showToast(`已导入 ${res.folders.length} 个文件夹`);
+              }
+            }}
+            onImportEagleLibrary={async () => {
+              const res = await window.eagle.importEagleLibraryDialog();
+              if (res) {
+                await loadSidebarData();
+                await loadAssets();
+                showToast(`已无损导入 Eagle 库：共 ${res.imported} 项素材`);
+              }
+            }}
+            onToggleAutoWatch={async (libId, cur) => {
+              await window.eagle.setLibraryAutoWatch(libId, !cur);
+              await loadSidebarData();
+              showToast(!cur ? '已开启实时目录监听' : '已关闭实时目录监听');
+            }}
+            onRefreshLibrary={async (libId) => {
+              await window.eagle.refreshLibraryFolders(libId);
+              await loadSidebarData();
+              showToast('文件夹结构已刷新');
+            }}
+            onCreateVirtualFolder={async () => {
+              const name = window.prompt('输入新建虚拟文件夹名称（用于一物多夹分类）：');
+              if (!name?.trim() || !libraries[0]) return;
+              await window.eagle.createVirtualFolder(libraries[0].id, name.trim());
+              await loadSidebarData();
+            }}
+            onCreateSmartFolder={() => setSmartFolderModal({ open: true, editing: null })}
+            onEditSmartFolder={(sf) => setSmartFolderModal({ open: true, editing: sf })}
+            onDeleteSmartFolder={async (id) => {
+              await window.eagle.deleteSmartFolder(id);
+              if (activeNav.type === 'smart' && activeNav.smartFolderId === id) setActiveNav({ type: 'all' });
+              await loadSidebarData();
+            }}
+            onOpenTagManager={() => setTagManagerOpen(true)}
+            onOpenHealthCheck={() => setDuplicatesOpen(true)}
+            onOpenAiTagger={() => setAiModalOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            defaultFoldersExpanded={settings.defaultFoldersExpanded}
+          />
+        )}
+
+        <main className="flex-1 flex flex-col min-w-0">
+          <TopBar
+            title={headerTitle}
+            subtitle={assets.length > 0 ? `共 ${assets.length} 项` : undefined}
+            search={search}
+            onSearchChange={setSearch}
+            searchInputRef={searchInputRef}
+            showFilterBar={showFilterBar}
+            activeFilterCount={activeFilterCount}
+            onToggleFilterBar={() => setShowFilterBar((v) => !v)}
+            durationRange={durationRange}
+            onDurationRangeChange={setDurationRange}
+            minRating={minRating}
+            onMinRatingChange={setMinRating}
+            sortBy={sortBy}
+            onSortByChange={setSortBy}
+            sortOrder={sortOrder}
+            onToggleSortOrder={() => setSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            cardSize={cardSize}
+            onCardSizeChange={setCardSize}
+            onOpenQuickJump={() => setQuickJumpOpen(true)}
+            showSidebar={showSidebar}
+            onToggleSidebar={() => setShowSidebar((v) => !v)}
+            showInspector={showInspector}
+            onToggleInspector={() => setShowInspector((v) => !v)}
+          />
+
+          {showFilterBar && (
+            <FilterBar
+              tags={tags}
+              extensions={extensions}
+              selectedTagIds={selectedTagIds}
+              excludeTagIds={excludeTagIds}
+              tagMode={tagMode}
+              ext={extFilter}
+              colorHex={colorHex}
+              aspectRatio={aspectRatio}
+              onToggleTagId={(id, exclude) => {
+                if (exclude) {
+                  setSelectedTagIds((p) => p.filter((x) => x !== id));
+                  setExcludeTagIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+                } else {
+                  setExcludeTagIds((p) => p.filter((x) => x !== id));
+                  setSelectedTagIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+                }
+              }}
+              onTagModeChange={setTagMode}
+              onExtChange={setExtFilter}
+              onColorHexChange={setColorHex}
+              onAspectRatioChange={setAspectRatio}
+              onReset={() => {
+                setSelectedTagIds([]);
+                setExcludeTagIds([]);
+                setExtFilter('all');
+                setColorHex('');
+                setAspectRatio('all');
+                setDurationRange('all');
+                setMinRating(0);
+              }}
+            />
+          )}
+
+          <AssetList
+            assets={assets}
+            selectedIds={selectedIds}
+            focusAssetId={lastSelectedId}
+            playingAssetId={playingAssetId}
+            isPlaying={isPlaying}
+            viewMode={viewMode}
+            cardSize={cardSize}
+            isTrashView={activeNav.type === 'trash'}
+            activeFolder={activeFolder}
+            scanProgress={scanProgress}
+            totalFolders={stats.totalFolders}
+            scannedFolders={stats.scannedFolders}
+            onSelectAsset={handleSelectAsset}
+            onPlayAsset={playAsset}
+            onOpenLightbox={openLightbox}
+            onToggleFavorite={handleToggleFavorite}
+            onRateAsset={handleRateAsset}
+            onUpdateNotes={handleUpdateNotes}
+            onScanFolder={async (fid) => {
+              await window.eagle.scanFolder(fid);
+              await loadSidebarData();
+              await loadAssets();
+            }}
+            onScanAllFolders={async () => {
+              const unscanned = folders.filter((f) => !f.is_virtual && f.scanned === 0);
+              for (const f of unscanned) {
+                await window.eagle.scanFolder(f.id);
+              }
+              await loadSidebarData();
+              await loadAssets();
+            }}
+            onOpenQuickTag={() => setQuickTagOpen(true)}
+            onBatchRate={handleBatchRate}
+            onBatchTrash={handleBatchTrash}
+            onEmptyTrash={async () => {
+              await window.eagle.emptyTrash();
+              await loadAssets();
+              await loadSidebarData();
+              showToast('已清空回收站索引');
+            }}
+            onContextMenu={(asset, x, y) => {
+              if (!selectedIds.has(asset.id)) {
+                setSelectedIds(new Set([asset.id]));
+                setLastSelectedId(asset.id);
+              }
+              setContextMenu({ asset, x, y });
+            }}
+          />
+        </main>
+
+        {showInspector && (
+          <Inspector
+            asset={primarySelectedAsset}
+            allTags={tags}
+            folders={folders}
+            getCurrentPlaybackTime={() => audioRef.current?.currentTime || 0}
+            onRate={handleRateAsset}
+            onToggleFavorite={handleToggleFavorite}
+            onAddTag={handleAddTag}
+            onRemoveTag={handleRemoveTag}
+            onUpdateNotes={handleUpdateNotes}
+            onRenameAsset={async (assetId, name) => {
+              await window.eagle.updateAsset(assetId, { name });
+              setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, name } : a)));
+              setPlayingAssetObj((prev) => (prev && prev.id === assetId ? { ...prev, name } : prev));
+            }}
+            onAddToFolder={async (assetId, folderId) => {
+              await window.eagle.batchAddToFolder([assetId], folderId);
+              await loadSidebarData();
+              showToast('已加入目标文件夹');
+            }}
+            onOpenLightbox={openLightbox}
+            onToast={showToast}
+          />
+        )}
+      </div>
+
+      <WaveformPlayer
+        asset={playingAsset}
+        isPlaying={isPlaying}
+        onTogglePlay={handleTogglePlay}
+        onNext={() => stepTrack(1, true)}
+        onPrev={() => stepTrack(-1, true)}
+        onStop={() => setIsPlaying(false)}
+        audioRef={audioRef}
+        chorusPreview={chorusPreview}
+        chorusMode={settings.chorusMode}
+        onTrackEnded={settings.onTrackEnded}
+        onToggleChorusPreview={() => setChorusPreview((v) => !v)}
+        onWaveformComputed={async (assetId, peaksJson, duration) => {
+          await window.eagle.updateAsset(assetId, {
+            waveform_json: peaksJson,
+            ...(duration > 0 ? { duration } : {}),
+          });
+          setAssets((prev) =>
+            prev.map((a) =>
+              a.id === assetId
+                ? { ...a, waveform_json: peaksJson, duration: duration > 0 ? duration : a.duration }
+                : a
+            )
+          );
+          setPlayingAssetObj((prev) =>
+            prev && prev.id === assetId
+              ? { ...prev, waveform_json: peaksJson, duration: duration > 0 ? duration : prev.duration }
+              : prev
+          );
+        }}
+        onUpdateMarkers={async (assetId, markers: AssetMarker[]) => {
+          const markers_json = JSON.stringify(markers);
+          await window.eagle.updateAsset(assetId, { markers_json });
+          setAssets((prev) => prev.map((a) => (a.id === assetId ? { ...a, markers_json } : a)));
+          setPlayingAssetObj((prev) => (prev && prev.id === assetId ? { ...prev, markers_json } : prev));
+        }}
+      />
+
+      {/* Context Menu */}
+      {contextMenu && (
+        <div
+          className="fixed z-50 w-48 rounded-xl border border-white/15 shadow-2xl py-1.5 text-[12px]"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 200),
+            top: Math.min(contextMenu.y, window.innerHeight - 240),
+            backgroundColor: 'var(--bg-elevated)',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              playAsset(contextMenu.asset);
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+          >
+            播放 / 预览
+          </button>
+          <button
+            onClick={() => {
+              setQuickTagOpen(true);
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+          >
+            快速打标签 (T)
+          </button>
+          <button
+            onClick={async () => {
+              await window.eagle.copyFileToClipboard(contextMenu.asset.path);
+              showToast('已复制文件（可 ⌘V 粘贴到剪映/Finder）');
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+          >
+            复制文件 (⌘C)
+          </button>
+          <button
+            onClick={() => {
+              window.eagle.copyText(contextMenu.asset.path);
+              showToast('已复制文件路径');
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+          >
+            复制路径
+          </button>
+          <button
+            onClick={() => {
+              window.eagle.showInFinder(contextMenu.asset.path);
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+          >
+            在 Finder 中显示
+          </button>
+          {(contextMenu.asset.media_type === 'music' || contextMenu.asset.media_type === 'sfx') && (
+            <button
+              onClick={async () => {
+                const nextType = contextMenu.asset.media_type === 'music' ? 'sfx' : 'music';
+                const ids = selectedIds.has(contextMenu.asset.id) ? Array.from(selectedIds) : [contextMenu.asset.id];
+                await window.eagle.batchUpdateAssets(ids, { media_type: nextType } as Record<string, unknown>);
+                await loadSidebarData();
+                await loadAssets();
+                showToast(`已将 ${ids.length} 项归类为${nextType === 'music' ? '音乐' : '音效'}`);
+                setContextMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-blue-600/30"
+            >
+              {contextMenu.asset.media_type === 'music' ? '改为「音效」分类' : '改为「音乐」分类'}
+            </button>
+          )}
+          <div className="my-1 border-t border-white/10" />
+          <button
+            onClick={() => {
+              handleBatchTrash(activeNav.type === 'trash');
+              setContextMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-rose-500/25 text-rose-400"
+          >
+            {activeNav.type === 'trash' ? '还原选中项' : '移入回收站'}
+          </button>
+        </div>
+      )}
+
+      {/* Modals */}
+      <QuickJumpModal
+        open={quickJumpOpen}
+        folders={folders}
+        smartFolders={smartFolders}
+        tags={tags}
+        onClose={() => setQuickJumpOpen(false)}
+        onJumpFolder={(fid) => setActiveNav({ type: 'folder', folderId: fid })}
+        onJumpSmartFolder={(sfid) => setActiveNav({ type: 'smart', smartFolderId: sfid })}
+        onJumpTag={(tid) => setActiveNav({ type: 'tag', tagId: tid })}
+      />
+
+      <QuickTagModal
+        open={quickTagOpen}
+        selectedCount={selectedIds.size}
+        allTags={tags}
+        onClose={() => setQuickTagOpen(false)}
+        onApplyTag={handleBatchTag}
+      />
+
+      <SmartFolderModal
+        open={smartFolderModal.open}
+        editing={smartFolderModal.editing}
+        tags={tags}
+        onClose={() => setSmartFolderModal({ open: false, editing: null })}
+        onSave={async (name, color, rules: SmartFolderRules, id) => {
+          if (id) await window.eagle.updateSmartFolder(id, name, color, rules);
+          else await window.eagle.createSmartFolder(name, color, rules);
+          await loadSidebarData();
+          showToast('智能文件夹已保存');
+        }}
+      />
+
+      <TagManagerModal
+        open={tagManagerOpen}
+        tags={tags}
+        onClose={() => setTagManagerOpen(false)}
+        onRefresh={() => {
+          loadSidebarData();
+          loadAssets();
+        }}
+      />
+
+      <DuplicateModal
+        open={duplicatesOpen}
+        onClose={() => setDuplicatesOpen(false)}
+        onMerged={() => {
+          loadSidebarData();
+          loadAssets();
+          showToast('已完成合并与整理（原文件未删除）');
+        }}
+      />
+
+      <AiTagModal
+        open={aiModalOpen}
+        selectedAssetIds={Array.from(selectedIds)}
+        onClose={() => setAiModalOpen(false)}
+        onFinished={(msg) => {
+          loadSidebarData();
+          loadAssets();
+          showToast(msg);
+        }}
+      />
+
+      <LightboxModal
+        asset={lightboxAsset}
+        videoAutoPlay={settings.videoAutoPlay}
+        videoMutedDefault={settings.videoMutedDefault}
+        onClose={() => setLightboxAssetId(null)}
+        onPrev={() => stepTrack(-1, true)}
+        onNext={() => stepTrack(1, true)}
+        onToast={showToast}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        theme={theme}
+        libraries={libraries}
+        onClose={() => setSettingsOpen(false)}
+        onChangeTheme={setTheme}
+        onUpdateSettings={handleUpdateSettings}
+        onResetColumnWidths={() => localStorage.removeItem('fe-col-widths')}
+        onToggleAutoWatch={async (libId, cur) => {
+          await window.eagle.setLibraryAutoWatch(libId, !cur);
+          await loadSidebarData();
+        }}
+        onRefreshLibrary={async (libId) => {
+          await window.eagle.refreshLibraryFolders(libId);
+          await loadSidebarData();
+          showToast('文件夹结构已刷新');
+        }}
+        onRemoveLibrary={async (libId) => {
+          await window.eagle.removeLibrary(libId);
+          await loadSidebarData();
+          await loadAssets();
+          showToast('已从索引移除该素材库');
+        }}
+        onReclassified={async (msg) => {
+          await loadSidebarData();
+          await loadAssets();
+          showToast(msg);
+        }}
+        onToast={showToast}
+      />
+
+      {/* Global Background Scan / Eagle Import Progress Banner */}
+      {scanProgress && !scanProgress.done && (
+        <div className="fixed bottom-24 right-6 z-50 w-72 rounded-xl border border-blue-500/35 bg-[#1b2230]/95 backdrop-blur p-3 shadow-2xl text-[12px]">
+          <div className="flex items-center justify-between text-blue-300 mb-1.5">
+            <span className="truncate font-medium">正在导入 {scanProgress.folderName}</span>
+            <span className="tabular-nums shrink-0 ml-2">
+              {scanProgress.current}/{scanProgress.total}
+            </span>
+          </div>
+          <div className="w-full h-1.5 bg-black/40 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-blue-500 transition-all duration-150"
+              style={{
+                width: `${scanProgress.total > 0 ? (scanProgress.current / scanProgress.total) * 100 : 0}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-blue-600 text-white text-[12px] font-medium shadow-2xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+};

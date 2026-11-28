@@ -5,11 +5,38 @@
   <p>专为视频剪辑师打造的本地 / 外置硬盘素材管理与极速试听工作台 — 支持音乐、音效、视频、图片、PDF 统一管理，支持原版 Eagle <code>.library</code> 无损迁移。</p>
 
   <p>
+    <a href="https://github.com/zjzforfb-jpg/FreeEagle/releases/latest">
+      <img src="https://img.shields.io/github/v/release/zjzforfb-jpg/FreeEagle?label=Download%20macOS&color=2563eb" alt="Download Release" />
+    </a>
     <img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" />
     <img src="https://img.shields.io/badge/Platform-macOS%20(Electron)-black.svg" alt="macOS" />
     <img src="https://img.shields.io/badge/React-19-61dafb.svg" alt="React 19" />
   </p>
 </div>
+
+---
+
+## 📸 界面预览
+
+### 音频工作台 & 波形高潮试听（深灰主题）
+![FreeEagle 音频工作台与波形高潮试听](./docs/screenshots/01-music-workspace.png)
+
+### 视频 / 图片网格视图 & 多维色板筛选
+![FreeEagle 视频网格与主色调高级筛选](./docs/screenshots/02-grid-filter.png)
+
+<details>
+<summary>查看更多界面截图（AI 批量打标 / 偏好设置中心 / 明亮浅色主题）</summary>
+
+#### AI 智能分析与批量打标
+![AI 智能分析与批量打标](./docs/screenshots/03-ai-tagging.png)
+
+#### 偏好设置中心（5 套主题 & 存储 / 词表管理）
+![偏好设置中心](./docs/screenshots/04-settings-center.png)
+
+#### 明亮浅色主题
+![明亮浅色主题](./docs/screenshots/05-light-theme.png)
+
+</details>
 
 ---
 
@@ -57,6 +84,19 @@
 | `⌘ V` | 将剪贴板截图直接入库 |
 | `⌘ A` | 全选当前列表素材 |
 | `⌘ ,` | 打开偏好设置 |
+
+---
+
+## 📦 下载安装（macOS）
+
+前往 **[Releases 页面](https://github.com/zjzforfb-jpg/FreeEagle/releases/latest)** 下载最新的 `FreeEagle-*-macOS-arm64.zip`（适用于 Apple Silicon M1/M2/M3/M4）：
+
+1. 解压后将 `FreeEagle.app` 拖入「应用程序（`/Applications`）」目录。
+2. 由于开源预编译包采用本地 Ad-hoc 签名，如首次打开提示「已损坏，无法打开」或无法验证开发者，请在终端执行以下命令后重新打开即可：
+
+```bash
+xattr -cr /Applications/FreeEagle.app
+```
 
 ---
 
